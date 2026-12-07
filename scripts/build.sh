@@ -57,14 +57,19 @@ fi
 export DEPOT_TOOLS_DIR="${DEPOT_TOOLS_DIR:-${REPO_ROOT}/.cache/depot_tools}"
 export PATH="${DEPOT_TOOLS_DIR}:${PATH}"
 
-# Windows：必须与 download 阶段保持同样的工具链设置，
-# 否则 gn gen 会尝试下载官方工具链（不可公开获取）。
+# Windows：使用 runner 上已安装的 Visual Studio（官方工具链包不对外公开下载）。
+# GYP_MSVS_OVERRIDE_PATH 指向 VS 安装目录，避免 vs_toolchain.py 下载工具链。
 if [[ "${CASE_OS}" == MINGW* || "${CASE_OS}" == MSYS* || "${CASE_OS}" == CYGWIN* ]]; then
   export DEPOT_TOOLS_WIN_TOOLCHAIN=0
   VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
   if [[ -x "${VSWHERE}" && -z "${GYP_MSVS_OVERRIDE_PATH:-}" ]]; then
-    VS_PATH="$("${VSWHERE}" -latest -products '*'       -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64       -property installationPath | tr -d '')"
-    [[ -n "${VS_PATH}" ]] && export GYP_MSVS_OVERRIDE_PATH="${VS_PATH}"
+    VS_PATH="$("${VSWHERE}" -latest -products '*' \
+      -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+      -property installationPath | tr -d '\r')"
+    if [[ -n "${VS_PATH}" ]]; then
+      export GYP_MSVS_OVERRIDE_PATH="${VS_PATH}"
+      echo "==> Visual Studio: ${GYP_MSVS_OVERRIDE_PATH}"
+    fi
   fi
 fi
 
