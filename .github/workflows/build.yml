@@ -51,23 +51,26 @@ jobs:
       matrix:
         include:
           - name: Linux x64
-            os: ubuntu-latest
+            os: ${{ vars.LC_RUNNER_LINUX || 'ubuntu-latest' }}
             platform: linux
             gn_args: args/default.gn
             payload: lc-chromium-linux-x64-payload.tar.gz
           - name: Windows x64
-            os: windows-2022
+            os: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2022' }}
             platform: windows
             gn_args: args/windows.gn
             payload: lc-chromium-win-x64-payload.zip
           - name: macOS arm64
-            os: macos-15
+            os: ${{ vars.LC_RUNNER_MACOS || 'macos-15' }}
             platform: mac
             gn_args: args/mac.gn
             payload: lc-chromium-macos-arm64-payload.tar.gz
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 480
+    # 托管 macOS runner 只有 14GB SSD，完整 Chromium 编译通常放不下；
+    # 通过 variables.LC_RUNNER_MACOS 指向自托管 mac 机器即可正常构建。
+    continue-on-error: ${{ matrix.platform == 'mac' }}
     env:
       CHROMIUM_VERSION: ${{ inputs.chromium_version || '158.0.8127.107' }}
       GN_ARGS_FILE: ${{ matrix.gn_args }}
@@ -251,7 +254,7 @@ jobs:
   release:
     name: 发布 Release
     needs: build
-    if: needs.build.result == 'success'
+    if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

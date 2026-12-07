@@ -40,6 +40,11 @@ if [[ -z "${GN_ARGS_FILE:-}" ]]; then
   esac
 fi
 
+# GN_ARGS_FILE 允许是相对仓库根目录的路径（工作流里传的是 args/xxx.gn）
+if [[ "${GN_ARGS_FILE}" != /* ]]; then
+  GN_ARGS_FILE="${REPO_ROOT}/${GN_ARGS_FILE}"
+fi
+
 if [[ ! -d "${CHROMIUM_SRC}" ]]; then
   echo "错误：找不到 Chromium 源码目录 ${CHROMIUM_SRC}" >&2
   exit 1
