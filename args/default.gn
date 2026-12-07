@@ -25,8 +25,8 @@ chrome_pgo_phase = 0
 # 使用 ccache 加速重复构建（工作流中会缓存 ccache 目录）
 cc_wrapper = "ccache"
 
-# ThinLTO：官方发布构建默认开启
-use_thin_lto = true
+# ThinLTO：官方发布构建默认开启；CI 的 4 核 / 16GB 环境下关闭以降低内存与时间开销
+use_thin_lto = false
 
 # 沿用官方 sysroot，避免依赖构建机上的系统库版本
 use_sysroot = true
