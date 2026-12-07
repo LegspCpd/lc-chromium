@@ -1,0 +1,7 @@
+# 统一使用 LF，避免 Windows 本地编辑脚本后在 Actions 中因 CRLF 报错
+* text=auto eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.gn text eol=lf
+*.patch text eol=lf
+*.md text eol=lf
