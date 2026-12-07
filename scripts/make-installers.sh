@@ -4,16 +4,17 @@
 # ---------------------------------------------------------------------------
 # 🚫 仅限 GitHub Actions 使用！
 #
-# 生成三平台安装包：
-#   Linux  : 在线安装脚本 + 离线安装包（客户端选择安装目录）
-#   macOS  : 在线安装脚本 + 离线安装包（客户端选择安装目录）
-#   Windows: 在线 EXE + 离线 EXE（先选择盘符，固定安装到 <盘符>:\lc-chromium）
+# 生成安装包：
+#   Linux  : 在线安装脚本 + 离线安装包（安装时选择安装目录）
+#   macOS  : 在线安装脚本 + 离线安装包（安装时选择安装目录）
+#   Windows: 在线 EXE / 离线 EXE（先选择盘符，固定安装到 <盘符>:\lc-chromium）
 #
 # 环境变量：
 #   PLATFORM            linux | mac | windows
 #   VERSION             Chromium 版本号，如 158.0.8127.107
+#   LC_VARIANT          Windows 专用：offline / online（留空则两者都生成）
 #   DIST_DIR            dist 目录
-#   GITHUB_REPO         仓库，如 LegspCpd/lc-chromium（默认取 GITHUB_REPOSITORY）
+#   GITHUB_REPO         仓库，如 LegspCpd/lc-chromium
 #   IMGBED_PAYLOAD_URL  图床备用下载地址（可为空）
 #   PAYLOAD_FILE        payload 文件路径（默认按平台推断）
 # ===========================================================================
@@ -61,13 +62,11 @@ case "${PLATFORM}" in
     PAYLOAD="${PAYLOAD_FILE:-${DIST_DIR}/${PAYLOAD_NAME}}"
     GH_URL="${GH_BASE}/${PAYLOAD_NAME}"
 
-    # 1) 在线安装脚本
     render_template "${REPO_ROOT}/installers/linux/install.sh.in" \
       "${DIST_DIR}/lc-chromium-linux-x64-online-installer.sh" \
       "${PAYLOAD_NAME}" "online" "${GH_URL}"
     echo "==> 生成在线安装脚本 lc-chromium-linux-x64-online-installer.sh"
 
-    # 2) 离线安装包（payload + install.sh）
     STAGE="$(mktemp -d)"
     trap 'rm -rf "${STAGE}"' EXIT
     BUNDLE="${STAGE}/lc-chromium-linux-x64-offline"
@@ -85,13 +84,11 @@ case "${PLATFORM}" in
     PAYLOAD="${PAYLOAD_FILE:-${DIST_DIR}/${PAYLOAD_NAME}}"
     GH_URL="${GH_BASE}/${PAYLOAD_NAME}"
 
-    # 1) 在线安装脚本（.command，双击可用）
     render_template "${REPO_ROOT}/installers/macos/install.command.in" \
       "${DIST_DIR}/lc-chromium-macos-arm64-online-installer.command" \
       "${PAYLOAD_NAME}" "online" "${GH_URL}"
     echo "==> 生成在线安装脚本 lc-chromium-macos-arm64-online-installer.command"
 
-    # 2) 离线安装包（payload + install.command + .app）
     STAGE="$(mktemp -d)"
     trap 'rm -rf "${STAGE}"' EXIT
     BUNDLE="${STAGE}/lc-chromium-macos-arm64-offline"
@@ -115,25 +112,23 @@ case "${PLATFORM}" in
       exit 1
     fi
 
-    makensis -V2 \
-      -DLC_VARIANT=offline \
-      -DPAYLOAD_FILE="${PAYLOAD}" \
-      -DAPP_VERSION="${VERSION}" \
-      -DGITHUB_PAYLOAD_URL="${GH_URL}" \
-      -DIMGBED_PAYLOAD_URL="${IMGBED_PAYLOAD_URL}" \
-      "${REPO_ROOT}/installers/windows/lc-chromium.nsi"
-    mv "lc-chromium-win-x64-offline-setup.exe" "${DIST_DIR}/"
+    # LC_VARIANT 留空时两个变体都生成；指定时只生成一个（离线/在线独立 Job 场景）
+    variants=("offline" "online")
+    if [[ -n "${LC_VARIANT:-}" ]]; then
+      variants=("${LC_VARIANT}")
+    fi
 
-    makensis -V2 \
-      -DLC_VARIANT=online \
-      -DPAYLOAD_FILE="${PAYLOAD}" \
-      -DAPP_VERSION="${VERSION}" \
-      -DGITHUB_PAYLOAD_URL="${GH_URL}" \
-      -DIMGBED_PAYLOAD_URL="${IMGBED_PAYLOAD_URL}" \
-      "${REPO_ROOT}/installers/windows/lc-chromium.nsi"
-    mv "lc-chromium-win-x64-online-setup.exe" "${DIST_DIR}/"
-
-    echo "==> 生成 Windows 在线/离线安装包"
+    for variant in "${variants[@]}"; do
+      makensis -V2 \
+        -DLC_VARIANT="${variant}" \
+        -DPAYLOAD_FILE="${PAYLOAD}" \
+        -DAPP_VERSION="${VERSION}" \
+        -DGITHUB_PAYLOAD_URL="${GH_URL}" \
+        -DIMGBED_PAYLOAD_URL="${IMGBED_PAYLOAD_URL}" \
+        "${REPO_ROOT}/installers/windows/lc-chromium.nsi"
+      mv "lc-chromium-win-x64-${variant}-setup.exe" "${DIST_DIR}/"
+      echo "==> 生成 Windows ${variant} 安装包"
+    done
     ;;
 
   *)

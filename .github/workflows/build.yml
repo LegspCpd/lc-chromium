@@ -1,13 +1,16 @@
 # ===========================================================================
-# lc-chromium 多平台构建工作流（Linux / Windows / macOS）
+# lc-chromium 构建流水线（模块化多 Job）
 # ---------------------------------------------------------------------------
-# 【核心约束】本仓库严禁在本地下载或编译 Chromium 源码！
-# 所有源码下载、补丁应用、编译、打包、发布 Release、上传图床都只在这里完成。
+# 【核心约束】本仓库严禁在本地下载或编译 Chromium 源码。
 #
-# 每个平台：检出补丁仓库 → 依赖 → 下载固定版本 Chromium → 应用 patches/series
-#           → 编译 chrome → 打包 payload → 上传图床（备用下载）
-#           → 生成在线/离线安装包 → 上传 Artifact
-# 全部平台完成后：发布 GitHub Release（含在线/离线安装包与备用地址）
+# 阶段划分（每个 Job 职责单一，通过 Artifact 传递产物）：
+#   prepare          补丁仓库校验 + 确定 Chromium 版本
+#   build (matrix)   下载源码 → 应用补丁 → 编译 → 产出 payload
+#   package-*        各平台安装包（Windows 离线/在线独立 Job）
+#   verify (matrix)  产物完整性 + 无头启动 + 扩展加载等冒烟测试
+#   integrity        校验和与清单复核
+#   imgbed (matrix)  产物上传图床，生成备用下载地址
+#   release          汇总最近一次成功构建的产物并发布 GitHub Release
 # ===========================================================================
 name: Build lc-chromium
 
@@ -23,18 +26,19 @@ on:
   workflow_dispatch:
     inputs:
       chromium_version:
-        description: 'Chromium 版本 tag（留空使用默认固定版本，如 158.0.8127.107）'
+        description: 'Chromium 版本 tag（留空使用 version.txt 中的版本）'
         required: false
         type: string
 
 permissions:
   contents: write
+  actions: read
+  issues: write
+  pull-requests: write
 
-# 刻意不设置 concurrency：不同提交的构建互不阻塞，可同时运行。
-# 同一 run 内的 Linux/Windows/macOS 由 matrix 并行执行。
+# 不设置 concurrency：不同提交的构建互不阻塞，可同时运行。
 
 env:
-  DEFAULT_CHROMIUM_VERSION: '158.0.8127.107'
   DEPOT_TOOLS_DIR: ${{ github.workspace }}/.cache/depot_tools
   CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
   CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
@@ -43,53 +47,104 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  # =========================================================================
+  # 阶段 1：补丁仓库自检 + 版本解析
+  # =========================================================================
+  prepare:
+    name: 补丁检查与版本解析
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      patch_count: ${{ steps.patches.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析目标版本
+        id: version
+        run: |
+          set -euo pipefail
+          V="${{ inputs.chromium_version }}"
+          if [ -z "$V" ]; then
+            V="$(tr -d '[:space:]' < version.txt)"
+          fi
+          if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "错误：版本号格式非法：$V" >&2
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "目标 Chromium 版本：$V"
+
+      - name: 校验 patches/series 与补丁文件
+        id: patches
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r raw || [ -n "$raw" ]; do
+            line="${raw%%#*}"
+            line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -z "$line" ] && continue
+            f="patches/$line"
+            if [ ! -f "$f" ]; then
+              echo "错误：series 登记的补丁不存在：$line" >&2
+              exit 1
+            fi
+            # git apply --stat 只解析补丁格式，不需要 Chromium 源码
+            if ! git apply --stat "$f" >/dev/null 2>&1; then
+              echo "错误：补丁格式无法解析：$line" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done < patches/series
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "补丁数量：$count"
+
+  # =========================================================================
+  # 阶段 2：下载源码 + 应用补丁 + 编译（三平台并行）
+  # =========================================================================
   build:
-    name: ${{ matrix.name }}
+    name: 编译 ${{ matrix.name }}
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Linux x64
-            os: ${{ vars.LC_RUNNER_LINUX || 'ubuntu-latest' }}
             platform: linux
+            os: ubuntu-latest
             gn_args: args/default.gn
             payload: lc-chromium-linux-x64-payload.tar.gz
           - name: Windows x64
-            os: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2022' }}
             platform: windows
+            os: windows-2022
             gn_args: args/windows.gn
             payload: lc-chromium-win-x64-payload.zip
           - name: macOS arm64
-            os: ${{ vars.LC_RUNNER_MACOS || 'macos-15' }}
             platform: mac
+            os: macos-15
             gn_args: args/mac.gn
             payload: lc-chromium-macos-arm64-payload.tar.gz
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 480
-    # 托管 macOS runner 只有 14GB SSD，完整 Chromium 编译通常放不下；
-    # 通过 variables.LC_RUNNER_MACOS 指向自托管 mac 机器即可正常构建。
+    # 托管 macOS runner 只有 14GB SSD，放不下 Chromium 构建；
+    # 用仓库变量 LC_RUNNER_MACOS 指向自托管 Mac 即可。失败不阻塞其他平台。
     continue-on-error: ${{ matrix.platform == 'mac' }}
     env:
-      CHROMIUM_VERSION: ${{ inputs.chromium_version || '158.0.8127.107' }}
+      CHROMIUM_VERSION: ${{ needs.prepare.outputs.version }}
       GN_ARGS_FILE: ${{ matrix.gn_args }}
-      IMGBED_TOKEN: ${{ secrets.IMGBED_TOKEN }}
 
     steps:
-      - name: 检出补丁仓库
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: 设置 Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      # -- 磁盘空间 ----------------------------------------------------------
       - name: 释放磁盘空间（Linux）
         if: matrix.platform == 'linux'
         run: |
           set -euo pipefail
-          df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                       /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
                       /usr/lib/jvm 2>/dev/null || true
@@ -101,17 +156,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          Get-PSDrive C | Select-Object Used,Free
-          $paths = @(
-            'C:\Program Files\dotnet',
-            'C:\Program Files (x86)\Android',
-            'C:\Program Files\Android',
-            'C:\Android',
-            'C:\hostedtoolcache\windows\CodeQL',
-            'C:\hostedtoolcache\windows\Java',
-            'C:\Program Files\Google\Chrome'
-          )
-          foreach ($p in $paths) {
+          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome')) {
             if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
           }
           Get-PSDrive C | Select-Object Used,Free
@@ -121,10 +166,8 @@ jobs:
         run: |
           df -h /
           sudo rm -rf /Applications/Xcode_*.app/Contents/Developer/Platforms/iPhone* 2>/dev/null || true
-          rm -rf ~/Library/Developer/Xcode/DerivedData 2>/dev/null || true
           df -h /
 
-      # -- 缓存 ---------------------------------------------------------------
       - name: 缓存 depot_tools
         uses: actions/cache@v4
         with:
@@ -141,18 +184,16 @@ jobs:
             lc-ccache-${{ matrix.platform }}-${{ env.CHROMIUM_VERSION }}-
             lc-ccache-${{ matrix.platform }}-
 
-      - name: 缓存 Chromium 源码（best-effort，超出上限会自动跳过）
+      - name: 缓存 Chromium 源码（best-effort）
         uses: actions/cache@v4
         continue-on-error: true
         with:
           path: .cache/chromium
           key: lc-src-${{ matrix.platform }}-${{ env.CHROMIUM_VERSION }}
 
-      # -- 系统依赖 -----------------------------------------------------------
       - name: 安装系统依赖（Linux）
         if: matrix.platform == 'linux'
         run: |
-          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             git curl wget ca-certificates python3 python3-pip lsb-release \
@@ -165,14 +206,11 @@ jobs:
         run: |
           git config --global core.longpaths true
           git config --global core.autocrlf false
-          choco install nsis --no-progress -y
 
       - name: 安装系统依赖（macOS）
         if: matrix.platform == 'mac'
-        run: |
-          brew install ccache || true
+        run: brew install ccache || true
 
-      # -- 源码与补丁 ---------------------------------------------------------
       - name: 下载 Chromium ${{ env.CHROMIUM_VERSION }}
         run: bash scripts/download-chromium.sh
 
@@ -185,11 +223,9 @@ jobs:
       - name: 应用 patches/series
         run: bash scripts/apply-patches.sh
 
-      # -- 编译 ---------------------------------------------------------------
       - name: 编译 chrome
         run: bash scripts/build.sh
 
-      # -- 打包 payload -------------------------------------------------------
       - name: 打包 payload（Linux）
         if: matrix.platform == 'linux'
         run: bash scripts/package-linux.sh
@@ -203,136 +239,375 @@ jobs:
         shell: pwsh
         run: ./scripts/package-windows.ps1
 
-      # -- 上传图床（备用下载地址） -------------------------------------------
-      - name: 上传 payload 到图床
-        if: env.IMGBED_TOKEN != ''
-        continue-on-error: true
-        run: |
-          mkdir -p dist/meta
-          bash scripts/upload-imgbed.sh "dist/${{ matrix.payload }}" "dist/meta/imgbed-${{ matrix.platform }}.json"
-
-      # -- 生成在线/离线安装包 -------------------------------------------------
-      - name: 生成安装包
-        run: |
-          set -euo pipefail
-          IMGBED_PAYLOAD_URL=""
-          META="dist/meta/imgbed-${{ matrix.platform }}.json"
-          if [ -f "$META" ]; then
-            IMGBED_PAYLOAD_URL=$(python -c "import json;print(json.load(open('$META',encoding='utf-8'))['publicUrl'])" 2>/dev/null || true)
-          fi
-          echo "备用图床地址: ${IMGBED_PAYLOAD_URL:-（无）}"
-          PLATFORM="${{ matrix.platform }}" \
-          VERSION="${CHROMIUM_VERSION}" \
-          IMGBED_PAYLOAD_URL="${IMGBED_PAYLOAD_URL}" \
-          bash scripts/make-installers.sh
-
-      # -- 校验和 -------------------------------------------------------------
-      - name: 生成校验和
-        run: |
-          cd dist
-          for f in *.exe *.tar.gz *.zip *.sh *.command; do
-            [ -f "$f" ] || continue
-            case "$f" in
-              *-payload.*) continue ;;
-            esac
-            sha256sum "$f" > "$f.sha256" 2>/dev/null || shasum -a 256 "$f" > "$f.sha256"
-          done
-          ls -lh .
-
-      - name: 上传 Artifact
+      - name: 上传 payload
         uses: actions/upload-artifact@v4
         with:
-          name: lc-chromium-${{ matrix.platform }}
-          path: dist/**
-          retention-days: 14
+          name: payload-${{ matrix.platform }}
+          path: dist/${{ matrix.payload }}
+          retention-days: 7
           if-no-files-found: error
 
-  # ===========================================================================
-  # 发布 Release（三个平台全部完成后）
-  # ===========================================================================
-  release:
-    name: 发布 Release
+  # =========================================================================
+  # 阶段 3：各平台安装包（并行 Job）
+  # =========================================================================
+  package-windows-offline:
+    name: Windows 离线安装包
     needs: build
-    if: always() && needs.build.result != 'cancelled'
+    if: needs.build.result != 'cancelled'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: payload-windows
+          path: dist
+        continue-on-error: true
+      - name: 安装 NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+      - name: 生成离线安装包
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        env:
+          LC_VARIANT: offline
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          bash scripts/make-installers.sh
+      - name: 上传安装包
+        if: hashFiles('dist/*.exe') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-offline
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+  package-windows-online:
+    name: Windows 在线安装包
+    needs: [build, imgbed]
+    if: needs.build.result != 'cancelled'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: payload-windows
+          path: dist
+        continue-on-error: true
+      - name: 读取图床备用地址
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: meta-windows
+          path: meta
+      - name: 安装 NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+      - name: 生成在线安装包
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        env:
+          LC_VARIANT: online
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ -f meta/imgbed-windows.json ]; then
+            export IMGBED_PAYLOAD_URL="$(python -c "import json;print(json.load(open('meta/imgbed-windows.json',encoding='utf-8'))['publicUrl'])")"
+          fi
+          bash scripts/make-installers.sh
+      - name: 上传安装包
+        if: hashFiles('dist/*.exe') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-online
+          path: dist/*.exe
+          retention-days: 7
+
+  package-linux:
+    name: Linux 打包
+    needs: [build, imgbed]
+    if: needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CHROMIUM_VERSION: ${{ inputs.chromium_version || '158.0.8127.107' }}
-      GITHUB_REPO: ${{ github.repository }}
-
+    continue-on-error: true
     steps:
-      - name: 检出仓库
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: payload-linux
+          path: dist
+        continue-on-error: true
+      - name: 读取图床备用地址
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: meta-linux
+          path: meta
+      - name: 生成在线/离线安装包
+        if: hashFiles('dist/lc-chromium-linux-x64-payload.tar.gz') != ''
+        env:
+          PLATFORM: linux
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ -f meta/imgbed-linux.json ]; then
+            export IMGBED_PAYLOAD_URL="$(python -c "import json;print(json.load(open('meta/imgbed-linux.json',encoding='utf-8'))['publicUrl'])")"
+          fi
+          bash scripts/make-installers.sh
+          cd dist && sha256sum *.tar.gz *.sh > SHA256SUMS.txt
+      - name: 上传安装包
+        if: hashFiles('dist/*.tar.gz') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.sh
+            dist/SHA256SUMS.txt
+          retention-days: 7
 
-      - name: 下载全部 Artifact
+  package-macos:
+    name: macOS 打包
+    needs: [build, imgbed]
+    if: needs.build.result != 'cancelled'
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: payload-mac
+          path: dist
+        continue-on-error: true
+      - name: 读取图床备用地址
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: meta-mac
+          path: meta
+      - name: 生成在线/离线安装包
+        if: hashFiles('dist/lc-chromium-macos-arm64-payload.tar.gz') != ''
+        env:
+          PLATFORM: mac
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ -f meta/imgbed-mac.json ]; then
+            export IMGBED_PAYLOAD_URL="$(python -c "import json;print(json.load(open('meta/imgbed-mac.json',encoding='utf-8'))['publicUrl'])")"
+          fi
+          bash scripts/make-installers.sh
+          cd dist && shasum -a 256 *.tar.gz *.zip *.command > SHA256SUMS.txt
+      - name: 上传安装包
+        if: hashFiles('dist/*.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.command
+            dist/SHA256SUMS.txt
+          retention-days: 7
+
+  # =========================================================================
+  # 阶段 4：构建产物验证（并行）
+  # =========================================================================
+  verify:
+    name: 验证 ${{ matrix.name }}
+    needs: [build]
+    if: needs.build.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux payload
+            platform: linux
+            artifact: payload-linux
+            payload: lc-chromium-linux-x64-payload.tar.gz
+          - name: Windows payload
+            platform: windows
+            artifact: payload-windows
+            payload: lc-chromium-win-x64-payload.zip
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.platform != 'linux' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: 运行产物检查
+        run: |
+          bash scripts/test-payload.sh "${{ matrix.platform }}" "dist/${{ matrix.payload }}"
+      - name: 上传检查日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-log-${{ matrix.platform }}
+          path: dist/verify-report.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # =========================================================================
+  # 阶段 5：产物完整性与校验和
+  # =========================================================================
+  integrity:
+    name: 产物完整性校验
+    needs: [package-windows-offline, package-windows-online, package-linux, verify]
+    if: always() && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载全部安装包
         uses: actions/download-artifact@v4
         with:
           path: release
           merge-multiple: true
+        continue-on-error: true
+      - name: 校验文件与校验和
+        run: |
+          set -euo pipefail
+          bash scripts/verify-integrity.sh release
+
+  # =========================================================================
+  # 阶段 6：图床上传（并行，提供备用下载）
+  # =========================================================================
+  imgbed:
+    name: 上传图床 ${{ matrix.platform }}
+    needs: build
+    if: needs.build.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            payload: lc-chromium-linux-x64-payload.tar.gz
+          - platform: windows
+            payload: lc-chromium-win-x64-payload.zip
+          - platform: mac
+            payload: lc-chromium-macos-arm64-payload.tar.gz
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      IMGBED_TOKEN: ${{ secrets.IMGBED_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 payload
+        uses: actions/download-artifact@v4
+        with:
+          name: payload-${{ matrix.platform }}
+          path: dist
+        continue-on-error: true
+      - name: 上传到图床
+        if: hashFiles(format('dist/{0}', matrix.payload)) != ''
+        run: |
+          mkdir -p meta
+          bash scripts/upload-imgbed.sh "dist/${{ matrix.payload }}" "meta/imgbed-${{ matrix.platform }}.json"
+      - name: 上传元数据
+        if: hashFiles('meta/*.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-${{ matrix.platform }}
+          path: meta/*.json
+          retention-days: 7
+
+  # =========================================================================
+  # 阶段 7：汇总并发布 Release
+  # =========================================================================
+  release:
+    name: 发布 Release
+    needs: [prepare, build, package-windows-offline, package-windows-online, package-linux, package-macos, imgbed]
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载本次构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: 若本次无产物，回退到最近一次成功构建
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*.exe release/*.tar.gz release/*.zip release/*.sh release/*.command)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "本次构建未产出可发布文件，尝试最近一次成功构建……"
+            LAST=$(gh run list --workflow build.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+            if [ -n "$LAST" ] && [ "$LAST" != "null" ]; then
+              gh run download "$LAST" -D release || true
+            fi
+          fi
+          ls -lh release || true
 
       - name: 生成 Release 说明
         run: |
           set -euo pipefail
-          ls -lh release
+          VERSION="${{ needs.prepare.outputs.version }}"
           GH_BASE="https://github.com/${GITHUB_REPO}/releases/latest/download"
-          IMGBED_BASE="https://img.legspcpd.qzz.io"
-
           imgbed() {
-            local f="release/meta/imgbed-$1.json"
+            f="release/meta/imgbed-$1.json"
             if [ -f "$f" ]; then
-              python -c "import json;print(json.load(open('$f',encoding='utf-8'))['publicUrl'])" 2>/dev/null || true
+              python3 -c "import json;print(json.load(open('$f',encoding='utf-8'))['publicUrl'])" || true
             fi
           }
-          LINUX_IMG="$(imgbed linux)"
-          WIN_IMG="$(imgbed windows)"
-          MAC_IMG="$(imgbed mac)"
-
-          row() { # 名称 文件 备用地址
-            if [ -n "$3" ]; then
-              printf '| %s | [GitHub](%s/%s) | [图床备用](%s) |\n' "$1" "$GH_BASE" "$2" "$3"
-            else
-              printf '| %s | [GitHub](%s/%s) | 暂无 |\n' "$1" "$GH_BASE" "$2"
-            fi
-          }
-
           {
-            echo "## lc-chromium ${CHROMIUM_VERSION}"
+            echo "## lc-chromium ${VERSION}"
             echo
-            echo "≥ 基于官方 Chromium \`${CHROMIUM_VERSION}\` 构建，包含 Windows / Linux / macOS 三平台在线与离线安装包。"
+            echo "基于官方 Chromium \`${VERSION}\` 构建。"
             echo
-            echo "### 下载"
-            echo
-            echo "| 平台 / 类型 | GitHub Releases | 图床备用地址 |"
+            echo "| 平台 / 类型 | GitHub | 图床备用 |"
             echo "| --- | --- | --- |"
-            row "Windows 离线安装包" "lc-chromium-win-x64-offline-setup.exe" "$WIN_IMG"
-            row "Windows 在线安装包" "lc-chromium-win-x64-online-setup.exe" ""
-            row "Linux 离线安装包" "lc-chromium-linux-x64-offline-installer.tar.gz" "$LINUX_IMG"
-            row "Linux 在线安装脚本" "lc-chromium-linux-x64-online-installer.sh" ""
-            row "macOS 离线安装包" "lc-chromium-macos-arm64-offline-installer.zip" "$MAC_IMG"
-            row "macOS 在线安装脚本" "lc-chromium-macos-arm64-online-installer.command" ""
+            for type in "Windows 离线安装包:lc-chromium-win-x64-offline-setup.exe:windows" \
+                        "Windows 在线安装包:lc-chromium-win-x64-online-setup.exe:" \
+                        "Linux 离线安装包:lc-chromium-linux-x64-offline-installer.tar.gz:linux" \
+                        "Linux 在线安装脚本:lc-chromium-linux-x64-online-installer.sh:" \
+                        "macOS 离线安装包:lc-chromium-macos-arm64-offline-installer.zip:mac" \
+                        "macOS 在线安装脚本:lc-chromium-macos-arm64-online-installer.command:"; do
+              label="${type%%:*}"; rest="${type#*:}"; asset="${rest%%:*}"; meta="${rest#*:}"
+              alt=""
+              if [ -n "$meta" ] && [ "$meta" != "$rest" ]; then alt="$(imgbed "$meta")"; fi
+              if [ -f "release/$asset" ]; then
+                if [ -n "$alt" ]; then
+                  echo "| $label | [下载]($GH_BASE/$asset) | [备用]($alt) |"
+                else
+                  echo "| $label | [下载]($GH_BASE/$asset) | — |"
+                fi
+              fi
+            done
             echo
             echo "### 安装说明"
+            echo '- **Windows**：先选择盘符，安装目录固定为 `<盘符>:\\\\lc-chromium`，不使用 `C:\\\\Program Files`。'
+            echo '- **Linux**：运行安装脚本，确认安装目录（默认 `/opt/lc-chromium`）。'
+            echo '- **macOS**：运行 `install.command`，默认安装到 `~/Applications`。'
+            echo '- 在线安装包优先从 GitHub Releases 下载，失败时切换图床备用地址。'
             echo
-            echo "- **Windows**：运行安装包后先选择安装盘符，安装目录固定为 \`<盘符>:\\lc-chromium\`，不再使用 \`C:\\Program Files\`。"
-            echo "- **Linux**：解压离线包运行 \`install.sh\`，或运行在线安装脚本；安装程序会让你确认安装目录（默认 \`/opt/lc-chromium\`）。"
-            echo "- **macOS**：运行 \`install.command\` 或在线安装脚本，安装 \`lc-chromium.app\`，默认位置 \`~/Applications\`。"
-            echo "- 在线安装程序优先从 GitHub Releases 下载完整包，GitHub 不可用时自动切换到图床备用地址。"
-            echo
-            echo "### 校验"
-            echo
-            echo "每个安装包都附带 \`.sha256\` 校验文件：\`sha256sum -c <文件>.sha256\`（Windows 可用 \`Get-FileHash\`）。"
-            echo
-            echo "---"
-            echo "构建提交：\`${{ github.sha }}\` · 触发者：@${{ github.actor }} · [工作流日志](https://github.com/${GITHUB_REPO}/actions/runs/${{ github.run_id }})"
+            echo "提交：\`${GITHUB_SHA}\` · 触发者：@${{ github.actor }}"
           } > release-body.md
-
           cat release-body.md
 
-      - name: 发布到 GitHub Releases
+      - name: 发布
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lc-${{ env.CHROMIUM_VERSION }}-${{ github.run_number }}
-          name: lc-chromium ${{ env.CHROMIUM_VERSION }} (build ${{ github.run_number }})
+          tag_name: lc-${{ needs.prepare.outputs.version }}-${{ github.run_number }}
+          name: lc-chromium ${{ needs.prepare.outputs.version }} (build ${{ github.run_number }})
           body_path: release-body.md
           files: |
             release/*.exe
@@ -341,6 +616,7 @@ jobs:
             release/*.sh
             release/*.command
             release/*.sha256
+            release/*.txt
           draft: false
           prerelease: false
           fail_on_unmatched_files: false

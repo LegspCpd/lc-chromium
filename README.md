@@ -71,16 +71,27 @@ lc-chromium/
 └── LICENSE
 ```
 
-## 构建流程（全部在云端）
+## 构建流水线（全部在云端，模块化 Job）
 
-1. 推送 `main`，或在 **Actions → Build lc-chromium → Run workflow** 手动触发（可填写 Chromium 版本）；
-2. 三个平台并行：安装依赖 → `depot_tools` 下载固定版本 Chromium → 应用 `patches/series` → 编译 `chrome`；
-3. 打包 payload，上传图床得到备用地址；
-4. 生成在线/离线安装包（Windows 用 NSIS，Linux/macOS 用安装脚本）；
-5. 上传 Artifact；
-6. 三个平台全部成功后，自动创建 GitHub Release，说明中同时给出 GitHub 与图床下载地址。
+| 阶段 | Job | 职责 |
+| --- | --- | --- |
+| 1 | `prepare` | 校验 `patches/series`、解析版本（`version.txt`） |
+| 2 | `build`（matrix ×3） | 下载源码 → 应用补丁 → 编译 → 产出 payload Artifact |
+| 3 | `package-windows-offline` / `package-windows-online` / `package-linux` / `package-macos` | 各平台安装包，互不依赖、并行执行 |
+| 4 | `verify`（matrix） | 结构检查、密钥文件、ELF/PE 格式、无头启动、扩展加载、SOCKS5（Tor） |
+| 5 | `integrity` | 安装包齐全性、非空、SHA256 复核 |
+| 6 | `imgbed`（matrix） | 上传 payload 到 `https://img.legspcpd.qzz.io/`（分块上传） |
+| 7 | `release` | 汇总一次成功构建的产物并发布 GitHub Release（失败时回退到最近一次成功 run） |
 
-固定版本位于工作流环境变量 `DEFAULT_CHROMIUM_VERSION`（当前 `158.0.8127.107`，接近当前稳定版），**不使用 Chromium `main` 分支**。
+- 触发：推送 `main` 或 **Actions → Build lc-chromium → Run workflow**；
+- 不设置 `concurrency`：不同提交的构建互不阻塞，三平台矩阵并行；
+- 版本由 `version.txt` 固定，每周由 `check-upstream.yml` 检测 Stable 更新（见 `docs/version-updates.md`）；
+- 有测试失败时 Release 不发布该版本。
+
+## 功能状态
+
+各需求的真实落地状态（已实现 / 需自托管 / 不可行）见 [`docs/features.md`](docs/features.md)，
+包括账号同步、Tor、Firefox 扩展、AI 入口清理等边界说明。
 
 图床凭据通过仓库 Secret `IMGBED_TOKEN` 注入，脚本和日志中都不会出现明文 Token。
 

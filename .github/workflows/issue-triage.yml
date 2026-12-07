@@ -1,0 +1,153 @@
+# ===========================================================================
+# Issues / Pull Requests 自动检查与回复
+# ---------------------------------------------------------------------------
+# - 规则化检查：缺信息、疑似缺陷、构建/安装问题、PR 描述完整度
+# - 发现问题时自动用英文回复并打标签（不重复刷屏）
+# - 结果汇总后邮件通知仓库创建者（配置 NOTIFY_EMAIL 后生效）
+#
+# 需要的 Secret（可选，缺省时跳过邮件）：
+#   SMTP_SERVER, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, NOTIFY_EMAIL
+# ===========================================================================
+name: Issue & PR triage
+
+on:
+  issues:
+    types: [opened, edited]
+  pull_request_target:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  triage:
+    name: 自动检查与回复
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      subject: ${{ steps.check.outputs.subject }}
+      problem: ${{ steps.check.outputs.problem }}
+      reply: ${{ steps.check.outputs.reply }}
+    steps:
+      - name: 规则检查
+        id: check
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const isPR = !!context.payload.pull_request;
+            const item = isPR ? context.payload.pull_request : context.payload.issue;
+            const body = (item.body || '').trim();
+            const title = (item.title || '').trim();
+            const text = `${title}\n${body}`.toLowerCase();
+
+            const problems = [];
+            if (body.length < 40) problems.push('description-too-short');
+            if (/crash|崩溃|闪退/.test(text)) problems.push('possible-crash');
+            if (/build|构建|编译/.test(text) && !/log|日志|error|错误/.test(body.toLowerCase())) {
+              problems.push('missing-build-log');
+            }
+            if (/install|安装/.test(text) && !/version|版本|platform|平台/.test(text)) {
+              problems.push('missing-environment');
+            }
+            if (isPR) {
+              if (body.length < 60) problems.push('pr-description-too-short');
+              if (!/test|测试|验证/.test(text)) problems.push('pr-missing-test-plan');
+            }
+
+            const numbers = new Set();
+            if (isPR) {
+              numbers.add(item.number);
+            } else {
+              numbers.add(item.number);
+            }
+
+            core.setOutput('subject', `${isPR ? 'PR' : 'Issue'} #${item.number}: ${title}`);
+            core.setOutput('problem', problems.join(', '));
+            core.setOutput('reply', problems.length ? 'yes' : 'no');
+
+            const labels = [];
+            if (problems.includes('description-too-short') || problems.includes('pr-description-too-short')) {
+              labels.push('needs-info');
+            }
+            if (problems.includes('possible-crash')) labels.push('source:crash');
+            if (problems.includes('missing-build-log') || problems.includes('missing-environment')) {
+              labels.push('needs-info');
+            }
+            if (labels.length) {
+              try {
+                await github.rest.issues.addLabels({
+                  ...context.repo,
+                  issue_number: item.number,
+                  labels: [...new Set(labels)],
+                });
+              } catch (e) {
+                core.warning(`label failed: ${e.message}`);
+              }
+            }
+
+            // 已有机器人回复时不再重复评论
+            let alreadyReplied = false;
+            try {
+              const comments = await github.rest.issues.listComments({
+                ...context.repo,
+                issue_number: item.number,
+                per_page: 100,
+              });
+              alreadyReplied = comments.data.some(c => c.user && c.user.type === 'Bot');
+            } catch (e) {
+              core.warning(`list comments failed: ${e.message}`);
+            }
+
+            if (problems.length && !alreadyReplied) {
+              const lines = [
+                'Thanks for the report — this is an automated check.',
+                '',
+                'Before we can look into it, please add:',
+              ];
+              if (problems.includes('description-too-short') || problems.includes('pr-description-too-short')) {
+                lines.push('- A clear description of the expected and actual behaviour.');
+              }
+              if (problems.includes('missing-build-log')) {
+                lines.push('- The failing build log or the exact error output.');
+              }
+              if (problems.includes('missing-environment')) {
+                lines.push('- Your platform, lc-chromium version (`chrome --version`) and install path.');
+              }
+              if (problems.includes('pr-missing-test-plan')) {
+                lines.push('- How the change was verified inside GitHub Actions.');
+              }
+              if (problems.includes('possible-crash')) {
+                lines.push('- Steps to reproduce and any crash trace (`chrome://crashes`).');
+              }
+              lines.push('', 'A maintainer will follow up once the details are available.');
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: item.number,
+                body: lines.join('\n'),
+              });
+            }
+
+      - name: 邮件通知仓库创建者
+        if: steps.check.outputs.reply == 'yes'
+        uses: dawidd6/action-send-mail@v3
+        continue-on-error: true
+        with:
+          server_address: ${{ secrets.SMTP_SERVER }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: '[lc-chromium] ${{ steps.check.outputs.subject }}'
+          to: ${{ secrets.NOTIFY_EMAIL }}
+          from: lc-chromium bot
+          body: |
+            Repo: ${{ github.repository }}
+            Item: ${{ steps.check.outputs.subject }}
+            Detected: ${{ steps.check.outputs.problem }}
+            URL: ${{ github.event.issue.html_url || github.event.pull_request.html_url }}
+
+            An automated English reply was posted if details were missing.

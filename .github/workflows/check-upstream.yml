@@ -1,0 +1,79 @@
+# ===========================================================================
+# 每周检测 Chromium 上游正式稳定版（Stable）
+# ---------------------------------------------------------------------------
+# - 只取 Stable 通道，不会使用 Beta/Dev/Canary
+# - 发现新版本时：更新 version.txt → 提交 → 主动触发构建工作流
+# - 所有操作均在 GitHub Actions 内完成，本地不做任何源码操作
+# ===========================================================================
+name: Check upstream Chromium stable
+
+on:
+  schedule:
+    # 每周一 02:00 UTC（北京时间 10:00）
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check:
+    name: 检测上游稳定版
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 查询 ChromiumDash（Stable / Linux）
+        id: upstream
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1" -o releases.json
+          NEW="$(python3 -c "import json;d=json.load(open('releases.json'));print(d[0]['version'])")"
+          CURRENT="$(tr -d '[:space:]' < version.txt)"
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          echo "上游稳定版：$NEW；当前固定：$CURRENT"
+
+      - name: 对比版本
+        id: cmp
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.upstream.outputs.version }}" != "${{ steps.upstream.outputs.current }}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 更新 version.txt
+        if: steps.cmp.outputs.changed == 'true'
+        run: |
+          printf '%s\n' "${{ steps.upstream.outputs.version }}" > version.txt
+
+      - name: 提交版本变更
+        if: steps.cmp.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "lc-chromium bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add version.txt
+          git commit -m "chore(version): bump Chromium to ${{ steps.upstream.outputs.version }}"
+          git push
+
+      # GITHUB_TOKEN 的推送不会触发 push 事件，因此显式派发构建
+      - name: 触发构建验证
+        if: steps.cmp.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build.yml --ref main \
+            -f chromium_version="${{ steps.upstream.outputs.version }}"
+
+      - name: 汇总
+        run: |
+          if [ "${{ steps.cmp.outputs.changed }}" = "true" ]; then
+            echo "已升级到 ${{ steps.upstream.outputs.version }} 并触发构建。"
+          else
+            echo "已是最新稳定版：${{ steps.upstream.outputs.current }}"
+          fi
