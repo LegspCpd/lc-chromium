@@ -57,15 +57,21 @@ fi
 export DEPOT_TOOLS_DIR="${DEPOT_TOOLS_DIR:-${REPO_ROOT}/.cache/depot_tools}"
 export PATH="${DEPOT_TOOLS_DIR}:${PATH}"
 
-# Windows：使用 runner 上已安装的 Visual Studio（官方工具链包不对外公开下载）。
-# GYP_MSVS_OVERRIDE_PATH 指向 VS 安装目录，避免 vs_toolchain.py 下载工具链。
+# Windows：优先使用 VS 2022（与 runner 镜像已安装的 Windows SDK 匹配），
+# 避免 vs_toolchain 选中要求 SDK 10.0.28000.0 的新版 VS 而报 SDK 缺失。
 if [[ "${CASE_OS}" == MINGW* || "${CASE_OS}" == MSYS* || "${CASE_OS}" == CYGWIN* ]]; then
   export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+  export GYP_MSVS_VERSION=2022
   VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
   if [[ -x "${VSWHERE}" && -z "${GYP_MSVS_OVERRIDE_PATH:-}" ]]; then
-    VS_PATH="$("${VSWHERE}" -latest -products '*' \
+    VS_PATH="$("${VSWHERE}" -latest -version '[17.0,18.0)' -products '*' \
       -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
       -property installationPath | tr -d '\r')"
+    if [[ -z "${VS_PATH}" ]]; then
+      VS_PATH="$("${VSWHERE}" -latest -products '*' \
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+        -property installationPath | tr -d '\r')"
+    fi
     if [[ -n "${VS_PATH}" ]]; then
       export GYP_MSVS_OVERRIDE_PATH="${VS_PATH}"
       echo "==> Visual Studio: ${GYP_MSVS_OVERRIDE_PATH}"
