@@ -26,22 +26,12 @@ on:
         description: 'Chromium 版本 tag（留空使用默认固定版本，如 158.0.8127.107）'
         required: false
         type: string
-      platform:
-        description: '只构建指定平台（调试用；默认 all 会构建并发布全部平台）'
-        required: false
-        default: all
-        type: choice
-        options:
-          - all
-          - linux
-          - windows
-          - mac
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  group: build-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -78,8 +68,6 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 480
-    # 单平台调试：workflow_dispatch 时可用 platform 输入只跑一个平台
-    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == matrix.platform
     # 托管 macOS runner 只有 14GB SSD，完整 Chromium 编译通常放不下；
     # 通过 variables.LC_RUNNER_MACOS 指向自托管 mac 机器即可正常构建。
     continue-on-error: ${{ matrix.platform == 'mac' }}
@@ -266,7 +254,7 @@ jobs:
   release:
     name: 发布 Release
     needs: build
-    if: always() && needs.build.result != 'cancelled' && (inputs.platform == '' || inputs.platform == 'all')
+    if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
