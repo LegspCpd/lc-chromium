@@ -73,6 +73,10 @@ lc-chromium/
 
 ## 构建流水线（全部在云端，模块化 Job）
 
+三条平台线各自独立（`build-linux.yml` / `build-windows.yml` / `build-macos.yml`），
+每条线自己完成磁盘准备、编译、打包、测试、图床和发布，互不阻塞；发布到同一个
+Release 标签 `lc-<版本>`，各自追加本平台资产与说明。
+
 | 阶段 | Job | 职责 |
 | --- | --- | --- |
 | 1 | `prepare` | 校验 `patches/series`、解析版本（`version.txt`） |
