@@ -26,7 +26,7 @@
 #
 # 环境变量：
 #   IMGBED_TOKEN     必填，图床 API Token
-#   IMGBED_BASE_URL  默认 https://img.legspcpd.qzz.io
+#   IMGBED_BASE_URL  必填，来自仓库 Secret，不写入仓库
 #   IMGBED_CHANNEL   上传渠道，默认 telegram
 #   IMGBED_FOLDER    上传目录（可选）
 #   CHUNK_SIZE       分块大小，默认 16777216（16MB）
@@ -42,7 +42,7 @@ fi
 
 INPUT_FILE="${1:-${INPUT_FILE:-}}"
 OUTPUT_JSON="${2:-${OUTPUT_JSON:-}}"
-IMGBED_BASE_URL="${IMGBED_BASE_URL:-https://img.legspcpd.qzz.io}"
+IMGBED_BASE_URL="${IMGBED_BASE_URL:?必须通过 Secret 配置 IMGBED_BASE_URL}"
 IMGBED_CHANNEL="${IMGBED_CHANNEL:-telegram}"
 IMGBED_FOLDER="${IMGBED_FOLDER:-}"
 CHUNK_SIZE="${CHUNK_SIZE:-16777216}"

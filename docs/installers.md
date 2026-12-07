@@ -30,7 +30,7 @@
 
 ## 3. 图床上传（`scripts/upload-imgbed.sh`）
 
-- 服务：CloudFlare ImgBed / Sanyue ImgHub，基础地址 `https://img.legspcpd.qzz.io`
+- 服务：CloudFlare ImgBed / Sanyue ImgHub，基础地址 `备用镜像`
 - 鉴权：`Authorization: Bearer <Token>`，Token 来自仓库 Secret `IMGBED_TOKEN`
 - 小文件（≤ 16MB）：`POST /upload` 单次上传
 - 大文件：分块上传

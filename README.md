@@ -25,7 +25,7 @@
 - **离线版**：安装包里包含完整浏览器文件，无需联网即可安装；
 - **在线版**：体积小，安装时按以下顺序下载完整文件：
   1. GitHub Releases（`https://github.com/LegspCpd/lc-chromium/releases/latest/download/...`）；
-  2. GitHub 连不上时，自动切换到图床备用地址 `https://img.legspcpd.qzz.io/`。
+  2. GitHub 连不上时，自动切换到图床备用地址 `备用镜像`。
 
 **安装目录规则：**
 
@@ -84,7 +84,7 @@ Release 标签 `lc-<版本>`，各自追加本平台资产与说明。
 | 3 | `package-windows-offline` / `package-windows-online` / `package-linux` / `package-macos` | 各平台安装包，互不依赖、并行执行 |
 | 4 | `verify`（matrix） | 结构检查、密钥文件、ELF/PE 格式、无头启动、扩展加载、SOCKS5（Tor） |
 | 5 | `integrity` | 安装包齐全性、非空、SHA256 复核 |
-| 6 | `imgbed`（matrix） | 上传 payload 到 `https://img.legspcpd.qzz.io/`（分块上传） |
+| 6 | `imgbed`（matrix） | 上传 payload 到 `备用镜像`（分块上传） |
 | 7 | `release` | 汇总一次成功构建的产物并发布 GitHub Release（失败时回退到最近一次成功 run） |
 
 - 触发：推送 `main` 或 **Actions → Build lc-chromium → Run workflow**；

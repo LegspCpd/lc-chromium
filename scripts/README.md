@@ -18,7 +18,7 @@
 | `package-macos.sh` | 把 `Chrome.app` 整理为 `lc-chromium.app` 的 payload |
 | `package-windows.ps1` | 整理 Windows 运行文件为 payload.zip（PowerShell） |
 | `make-installers.sh` | 生成在线/离线安装包（Windows 调 NSIS，Linux/macOS 渲染安装脚本） |
-| `upload-imgbed.sh` | 上传产物到 `https://img.legspcpd.qzz.io/`，支持普通与分块上传 |
+| `upload-imgbed.sh` | 上传产物到备用镜像（地址与 Token 来自 Secrets），支持普通与分块上传 |
 
 ## 环境变量
 
@@ -33,7 +33,7 @@
 | `JOBS` | CPU 核心数 | 并行任务数 |
 | `EXTRA_GN_ARGS` | 空 | 追加/覆盖 GN 参数 |
 | `IMGBED_TOKEN` | GitHub Secret | 图床 Token（仅在 Actions Secrets 中保存） |
-| `IMGBED_BASE_URL` | `https://img.legspcpd.qzz.io` | 图床地址 |
+| `IMGBED_BASE_URL` | GitHub Secret | 备用镜像地址 |
 | `IMGBED_PAYLOAD_URL` | 构建时注入 | 在线安装包使用的图床备用地址 |
 
 ## 本地调试的正确方式

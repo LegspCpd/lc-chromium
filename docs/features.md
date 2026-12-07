@@ -10,7 +10,7 @@
 | macOS 构建 | ⚠️ 需自托管 runner | 托管 macOS runner 只有 14GB SSD，放不下 Chromium；用 `vars.LC_RUNNER_MACOS` 指向自托管 Mac |
 | 在线 / 离线安装包 | ✅ 已实现 | Windows NSIS 两个 EXE；Linux/macOS 在线脚本 + 离线包 |
 | 安装前选择盘符，固定 `lc-chromium` 目录 | ✅ 已实现（Windows） | NSIS 自定义页面枚举 C:–Z:，安装到 `<盘符>:\lc-chromium` |
-| 优先 GitHub，失败切图床 | ✅ 已实现 | 在线安装包内写死 GitHub → `img.legspcpd.qzz.io` 的回退顺序 |
+| 优先 GitHub，失败切图床 | ✅ 已实现 | 在线安装包内写死 GitHub → 备用镜像的回退顺序（地址来自构建期 Secret） |
 | 图床自动上传（含分块） | ✅ 已实现并实测 | `scripts/upload-imgbed.sh`，接口协议已按真实服务验证 |
 | 每周检测上游稳定版并升级 | ✅ 已实现 | `check-upstream.yml`，ChromiumDash Stable 通道 |
 | 发布最近一次成功构建 | ✅ 已实现 | Release 阶段优先本次产物，缺失时回退到最近一次成功 run 的 Artifact |
