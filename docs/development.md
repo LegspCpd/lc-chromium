@@ -13,7 +13,8 @@
 | `patches/core/` | 去遥测、隐私、安全等核心改动 | ✅ |
 | `patches/extra/` | 品牌化、UI、默认设置等额外功能 | ✅ |
 | `scripts/` | 只在 Actions 中运行的构建脚本 | ✅ |
-| `args/default.gn` | GN 构建参数 | ✅ |
+| `args/default.gn` / `windows.gn` / `mac.gn` | 三平台 GN 构建参数 | ✅ |
+| `installers/` | 三平台安装包模板（NSIS / shell 脚本） | ✅ |
 | `.github/workflows/build.yml` | 构建、打包、发布 Release | ✅ |
 | `chromium/`、`src/`、`out/` | Chromium 源码与构建产物 | ❌ 永远不要出现在本地 |
 
@@ -67,9 +68,11 @@
 
 ## 5. 构建与发布
 
-- 触发方式：push 到 `main`，或手动 **Actions → Build lc-chromium (Linux) → Run workflow**；
-- 产物：`lc-chromium-<版本>-linux-x64.tar.gz` + `.sha256`；
-- Release 标签：`lc-<Chromium 版本>-<构建序号>`；
+- 触发方式：push 到 `main`，或手动 **Actions → Build lc-chromium → Run workflow**；
+- 三个平台并行构建：Linux（ubuntu-latest）、Windows（windows-2022）、macOS arm64（macos-15）；
+- 产物：各平台在线/离线安装包 + payload + `.sha256`（见 `docs/installers.md`）；
+- Release 标签：`lc-<Chromium 版本>-<构建序号>`，三个平台全部成功后才发布；
+- 构建产物同时上传图床，Release 说明中给出 GitHub 与图床两种下载地址；
 - Artifact 保留 14 天，Release 长期保留。
 
 ## 6. 安全与合规
