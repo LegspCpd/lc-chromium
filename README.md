@@ -95,6 +95,18 @@ lc-chromium/
 
 图床凭据通过仓库 Secret `IMGBED_TOKEN` 注入，脚本和日志中都不会出现明文 Token。
 
+## 只取需要的源文件写补丁
+
+不克隆整棵源码：按 `version.txt` 的版本单独取文件 → 修改 → 生成补丁 → CI 验证。
+
+```bash
+bash scripts/fetch-source-file.sh chrome/common/chrome_features.cc
+# 编辑 sources/work/chrome/common/chrome_features.cc
+bash scripts/make-patch.sh chrome/common/chrome_features.cc core 0002-my-change.patch
+```
+
+详见 [`docs/patching.md`](docs/patching.md)。`sources/` 已被 `.gitignore` 忽略，不会提交。
+
 ## 如何贡献一个补丁
 
 1. 在 Actions 中基于当前固定版本完成一次基线构建；

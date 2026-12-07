@@ -15,9 +15,10 @@
 #   extra/0100-custom-branding.patch
 #
 # 注意：
-#   本文件中的补丁会在 GitHub Actions 中自动应用，
-#   严禁在本地下载 Chromium 源码进行验证（详见 README.md）。
+#   本文件中的补丁会在 GitHub Actions 中自动应用。
+#   本机只允许按单文件取原始源码生成补丁（scripts/fetch-source-file.sh），
+#   禁止整树克隆或本地编译（详见 docs/patching.md）。
 # ===========================================================================
 
-# 目前尚未添加任何补丁，取消下面示例行的注释并放入对应补丁即可。
-# core/0001-example.patch
+# 当前启用：
+core/0001-disable-gemini-glic.patch
