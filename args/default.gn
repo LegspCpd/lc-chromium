@@ -1,0 +1,38 @@
+# ===========================================================================
+# args/default.gn —— lc-chromium 基础 GN 构建参数
+# ===========================================================================
+#
+# 该文件由 scripts/build.sh 在 GitHub Actions 中读取，
+# 以 `gn gen out/Release --args="..."` 的形式传给 GN。
+#
+# ⚠️ 严禁在本地执行 gn/ninja/autoninja；本文件只服务于云端构建。
+# ---------------------------------------------------------------------------
+
+# 发布构建（不带调试符号，体积更小、运行更快）
+is_debug = false
+is_official_build = true
+
+# 关闭调试符号，大幅减少磁盘占用与构建时间（CI 磁盘有限）
+symbol_level = 0
+blink_symbol_level = 0
+
+# 单二进制构建（非组件构建），产物更接近官方发布包
+is_component_build = false
+
+# 关闭 NaCl（已废弃，保留会拖慢构建）
+enable_nacl = false
+
+# CI 环境没有 PGO 性能剖析数据，关闭 PGO 阶段
+chrome_pgo_phase = 0
+
+# 使用 ccache 加速重复构建（工作流中会缓存 ccache 目录）
+cc_wrapper = "ccache"
+
+# 使用 ThinLTO 优化（官方构建默认开启，CI 下保持）
+use_thin_lto = true
+
+# 沿用官方 sysroot，避免依赖构建机上的系统库版本
+use_sysroot = true
+
+# 警告不视为错误，避免上游代码在 CI 中因警告直接中断构建
+treat_warnings_as_errors = false

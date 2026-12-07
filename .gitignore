@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# lc-chromium 忽略规则
+# 本仓库是纯补丁仓库：只允许补丁、脚本、配置与文档进入版本库。
+# 以下内容由 GitHub Actions 在云端产生，绝不应出现在本地或提交历史中。
+# ---------------------------------------------------------------------------
+
+# Chromium 源码 / depot_tools / gclient 工作区（禁止出现在本地）
+chromium/
+src/
+depot_tools/
+.gclient
+.gclient_entries
+.gclient_previous_cwd
+.cache/
+
+# 构建目录与产物（本地禁止编译，仅作兜底）
+out/
+build/
+dist/
+*.tar.gz
+*.tar.xz
+*.zip
+*.7z
+*.sha256
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.ninja
+*.ninja_deps
+*.ninja_log
+args.gn
+build.ninja
+compile_commands.json
+
+# 补丁备份与临时文件
+*.orig
+*.rej
+*.bak
+*.tmp
+*.swp
+*~
+
+# 编辑器 / 操作系统
+.vscode/
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / Node 辅助工具
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+npm-debug.log*
+
+# 日志
+*.log

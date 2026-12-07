@@ -1,0 +1,175 @@
+# ===========================================================================
+# lc-chromium 构建工作流（Linux）
+# ---------------------------------------------------------------------------
+# 【核心约束】本仓库严禁在本地下载或编译 Chromium 源码！
+# 所有源码下载、补丁应用、编译、打包、发布 Release 都只在这里完成。
+#
+# 流程：检出补丁仓库 → 安装依赖 → depot_tools 下载固定版本源码 →
+#       应用 patches/series → gn gen → autoninja → 上传 Artifact → 发布 Release
+# ===========================================================================
+name: Build lc-chromium (Linux)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      chromium_version:
+        description: 'Chromium 版本 tag（留空使用默认固定版本，如 158.0.8127.107）'
+        required: false
+        type: string
+
+# 发布 Release 需要写权限
+permissions:
+  contents: write
+
+# 同一时间只跑一个构建，避免 Chromium 构建互相抢资源
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 固定版本：不使用 Chromium main 分支，升级时只改这一行
+  DEFAULT_CHROMIUM_VERSION: '158.0.8127.107'
+  DEPOT_TOOLS_DIR: ${{ github.workspace }}/.cache/depot_tools
+  CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
+  CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+  CCACHE_MAXSIZE: 4G
+  BUILD_TARGET: chrome
+
+jobs:
+  build-linux:
+    name: Linux x64 (Chromium ${{ inputs.chromium_version || '158.0.8127.107' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      CHROMIUM_VERSION: ${{ inputs.chromium_version || '158.0.8127.107' }}
+
+    steps:
+      # -- 1. 只检出本补丁仓库（体积很小） -----------------------------------
+      - name: 检出补丁仓库
+        uses: actions/checkout@v4
+
+      # -- 2. 释放 runner 磁盘空间（Chromium 构建约需 60GB+） -----------------
+      - name: 释放磁盘空间
+        run: |
+          set -euo pipefail
+          echo "释放前："
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/lib/jvm /usr/local/lib/node_modules 2>/dev/null || true
+          sudo docker image prune -af 2>/dev/null || true
+          sudo apt-get clean
+          echo "释放后："
+          df -h /
+
+      # -- 3. 缓存：depot_tools -----------------------------------------------
+      - name: 缓存 depot_tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/depot_tools
+          key: lc-depot-tools-linux-v1
+
+      # -- 4. 缓存：ccache（按 Chromium 版本隔离，版本间可复用） --------------
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: lc-ccache-linux-${{ env.CHROMIUM_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            lc-ccache-linux-${{ env.CHROMIUM_VERSION }}-
+            lc-ccache-linux-
+
+      # -- 5. 缓存：Chromium 源码（尽力而为，超出 GitHub 缓存上限会被跳过） ---
+      - name: 缓存 Chromium 源码（best-effort）
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .cache/chromium
+          key: lc-chromium-src-linux-${{ env.CHROMIUM_VERSION }}
+
+      # -- 6. 安装系统依赖 ----------------------------------------------------
+      - name: 安装系统依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git curl wget ca-certificates python3 python3-pip lsb-release \
+            xz-utils zip unzip tar ccache pkg-config ninja-build \
+            libx11-dev libxkbcommon-dev libwayland-dev
+
+      # -- 7. 下载 Chromium（仅在 Actions 中执行，脚本内含本地运行保护） -------
+      - name: 下载 Chromium ${{ env.CHROMIUM_VERSION }}
+        run: bash scripts/download-chromium.sh
+
+      # -- 8. 安装 Chromium 官方编译依赖 --------------------------------------
+      - name: 安装 Chromium 编译依赖
+        run: |
+          sudo bash "${CHROMIUM_ROOT}/src/build/install-build-deps.sh" \
+            --no-prompt --no-arm --no-chromeos-fonts
+
+      # -- 9. 应用补丁 --------------------------------------------------------
+      - name: 应用 patches/series
+        run: bash scripts/apply-patches.sh
+
+      # -- 10. 生成构建文件并编译 --------------------------------------------
+      - name: 编译 ${{ env.BUILD_TARGET }}
+        run: bash scripts/build.sh
+
+      # -- 11. 打包产物 -------------------------------------------------------
+      - name: 打包产物
+        run: |
+          set -euo pipefail
+          OUT="${CHROMIUM_ROOT}/src/out/Release"
+          NAME="lc-chromium-${CHROMIUM_VERSION}-linux-x64"
+          mkdir -p dist
+          STAGE="dist/${NAME}"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+
+          cp "${OUT}/chrome" "${STAGE}/"
+          for f in chrome_sandbox chrome_crashpad_handler icudtl.dat resources.pak \
+                   v8_context_snapshot.bin snapshot_blob.bin vk_swiftshader_icd.json; do
+            if [ -f "${OUT}/${f}" ]; then cp "${OUT}/${f}" "${STAGE}/"; fi
+          done
+          if [ -d "${OUT}/locales" ]; then cp -a "${OUT}/locales" "${STAGE}/"; fi
+
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          rm -rf "${STAGE}"
+          sha256sum "dist/${NAME}.tar.gz" > "dist/${NAME}.tar.gz.sha256"
+          ls -lh dist/
+
+      # -- 12. 上传构建 Artifact ---------------------------------------------
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lc-chromium-${{ env.CHROMIUM_VERSION }}-linux-x64
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+      # -- 13. 自动发布到 GitHub Releases ------------------------------------
+      - name: 发布到 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lc-${{ env.CHROMIUM_VERSION }}-${{ github.run_number }}
+          name: lc-chromium ${{ env.CHROMIUM_VERSION }} (build ${{ github.run_number }})
+          body: |
+            lc-chromium 自动构建产物（Linux x64）
+
+            - Chromium 版本：`${{ env.CHROMIUM_VERSION }}`
+            - 构建目标：`${{ env.BUILD_TARGET }}`
+            - 提交：`${{ github.sha }}`
+            - 触发者：@${{ github.actor }}
+            - 补丁清单：见仓库 `patches/series`
+
+            校验方式：`sha256sum -c lc-chromium-${{ env.CHROMIUM_VERSION }}-linux-x64.tar.gz.sha256`
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
