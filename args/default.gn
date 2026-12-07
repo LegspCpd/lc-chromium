@@ -28,6 +28,9 @@ cc_wrapper = "ccache"
 # ThinLTO：官方发布构建默认开启；CI 的 4 核 / 16GB 环境下关闭以降低内存与时间开销
 use_thin_lto = false
 
+# is_official_build 默认启用 CFI，而 CFI 依赖 ThinLTO；CI 关闭两者
+is_cfi = false
+
 # 沿用官方 sysroot，避免依赖构建机上的系统库版本
 use_sysroot = true
 

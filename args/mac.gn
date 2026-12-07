@@ -25,4 +25,7 @@ cc_wrapper = "ccache"
 
 use_thin_lto = false
 
+# is_official_build 默认启用 CFI，而 CFI 依赖 ThinLTO；CI 关闭两者
+is_cfi = false
+
 treat_warnings_as_errors = false

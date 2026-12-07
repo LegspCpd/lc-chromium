@@ -57,6 +57,17 @@ fi
 export DEPOT_TOOLS_DIR="${DEPOT_TOOLS_DIR:-${REPO_ROOT}/.cache/depot_tools}"
 export PATH="${DEPOT_TOOLS_DIR}:${PATH}"
 
+# Windows：必须与 download 阶段保持同样的工具链设置，
+# 否则 gn gen 会尝试下载官方工具链（不可公开获取）。
+if [[ "${CASE_OS}" == MINGW* || "${CASE_OS}" == MSYS* || "${CASE_OS}" == CYGWIN* ]]; then
+  export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+  VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  if [[ -x "${VSWHERE}" && -z "${GYP_MSVS_OVERRIDE_PATH:-}" ]]; then
+    VS_PATH="$("${VSWHERE}" -latest -products '*'       -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64       -property installationPath | tr -d '')"
+    [[ -n "${VS_PATH}" ]] && export GYP_MSVS_OVERRIDE_PATH="${VS_PATH}"
+  fi
+fi
+
 # ccache：Linux / macOS 使用；Windows 的 GN 不支持 cc_wrapper
 if [[ "${CASE_OS}" != MINGW* && "${CASE_OS}" != MSYS* && "${CASE_OS}" != CYGWIN* ]] && command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-${REPO_ROOT}/.cache/ccache}"

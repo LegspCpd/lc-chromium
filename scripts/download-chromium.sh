@@ -85,10 +85,18 @@ if [[ ! -f "${DEPOT_TOOLS_DIR}/python3_bin_reldir.txt" ]]; then
 fi
 export DEPOT_TOOLS_UPDATE="${DEPOT_TOOLS_UPDATE:-0}"
 
-# Windows：使用 Chromium 固定版本的官方工具链（由 gclient runhooks 下载），
-# 这样不依赖 runner 上 Visual Studio / Windows SDK 的具体版本组合。
+# Windows：使用 runner 上已安装的 Visual Studio（官方工具链包不对外公开下载）。
+# GYP_MSVS_OVERRIDE_PATH 指向 VS 安装目录，避免 vs_toolchain.py 去下载工具链。
 if [[ "${CASE_OS}" == MINGW* || "${CASE_OS}" == MSYS* || "${CASE_OS}" == CYGWIN* ]]; then
-  export DEPOT_TOOLS_WIN_TOOLCHAIN="${DEPOT_TOOLS_WIN_TOOLCHAIN:-1}"
+  export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+  VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  if [[ -x "${VSWHERE}" && -z "${GYP_MSVS_OVERRIDE_PATH:-}" ]]; then
+    VS_PATH="$("${VSWHERE}" -latest -products '*'       -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64       -property installationPath | tr -d '')"
+    if [[ -n "${VS_PATH}" ]]; then
+      export GYP_MSVS_OVERRIDE_PATH="${VS_PATH}"
+      echo "==> Visual Studio: ${GYP_MSVS_OVERRIDE_PATH}"
+    fi
+  fi
 fi
 
 # ---- 2. 拉取 Chromium 源码（浅克隆） ---------------------------------------
