@@ -215,6 +215,10 @@ jobs:
           git config --global core.longpaths true
           git config --global core.autocrlf false
 
+      - name: 修补 Windows SDK 版本
+        shell: pwsh
+        run: ./scripts/fix-windows-sdk.ps1
+
       - name: 下载 Chromium
         run: bash scripts/download-chromium.sh
 
