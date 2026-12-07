@@ -1,0 +1,82 @@
+#!/bin/bash
+# ===========================================================================
+# lc-chromium macOS 安装脚本（在线 / 离线通用）
+# ---------------------------------------------------------------------------
+# 由构建流程在 GitHub Actions 中生成；用户下载安装包后双击或运行本脚本。
+#
+# 行为：
+#   1. 交互式选择安装目录（默认 ~/Applications）
+#   2. 在线版：优先从 GitHub Releases 下载完整包，失败时改用图床备用地址
+#   3. 离线版：直接解压随包附带的 payload
+#   4. 安装 lc-chromium.app，可选择立即打开
+# ===========================================================================
+set -euo pipefail
+
+APP_NAME="lc-chromium"
+VERSION="@VERSION@"
+VARIANT="@VARIANT@"
+PAYLOAD_NAME="@PAYLOAD_NAME@"
+GITHUB_URL="@GITHUB_URL@"
+IMGBED_URL="@IMGBED_URL@"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "=============================================="
+echo " lc-chromium ${VERSION}（${VARIANT} 安装包，macOS）"
+echo "=============================================="
+echo
+DEFAULT_DIR="${HOME}/Applications"
+read -r -p "安装目录 [默认 ${DEFAULT_DIR}]: " TARGET_DIR
+TARGET_DIR="${TARGET_DIR:-${DEFAULT_DIR}}"
+TARGET_DIR="${TARGET_DIR%/}"
+
+mkdir -p "${TARGET_DIR}"
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+
+if [[ "${VARIANT}" == "offline" ]]; then
+  PAYLOAD="${SCRIPT_DIR}/${PAYLOAD_NAME}"
+  if [[ ! -f "${PAYLOAD}" ]]; then
+    echo "错误：离线安装包缺少 ${PAYLOAD_NAME}" >&2
+    exit 1
+  fi
+  cp "${PAYLOAD}" "${WORK_DIR}/payload.tar.gz"
+else
+  echo "开始下载安装文件……"
+  fetched=0
+  for url in "${GITHUB_URL}" "${IMGBED_URL}"; do
+    [[ -z "${url}" ]] && continue
+    echo "  -> ${url}"
+    if curl -fL --retry 3 --connect-timeout 20 -o "${WORK_DIR}/payload.tar.gz" "${url}"; then
+      fetched=1
+      break
+    fi
+    echo "     下载失败，切换备用地址……"
+  done
+  if [[ "${fetched}" -ne 1 ]]; then
+    echo "错误：所有下载地址均不可用，请检查网络后重试。" >&2
+    exit 1
+  fi
+fi
+
+echo "正在安装到 ${TARGET_DIR} ……"
+mkdir -p "${WORK_DIR}/extract"
+tar -xzf "${WORK_DIR}/payload.tar.gz" -C "${WORK_DIR}/extract"
+
+rm -rf "${TARGET_DIR}/${APP_NAME}.app"
+cp -a "${WORK_DIR}/extract/${APP_NAME}.app" "${TARGET_DIR}/"
+xattr -dr com.apple.quarantine "${TARGET_DIR}/${APP_NAME}.app" 2>/dev/null || true
+
+cat > "${TARGET_DIR}/install-info.txt" <<EOF
+lc-chromium ${VERSION}
+安装目录: ${TARGET_DIR}
+安装方式: ${VARIANT}
+EOF
+
+echo
+echo "安装完成：${TARGET_DIR}/${APP_NAME}.app"
+read -r -p "是否立即打开 lc-chromium？[y/N]: " OPEN_NOW
+if [[ "${OPEN_NOW:-n}" =~ ^[Yy]$ ]]; then
+  open "${TARGET_DIR}/${APP_NAME}.app"
+fi

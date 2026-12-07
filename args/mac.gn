@@ -1,0 +1,28 @@
+# ===========================================================================
+# args/mac.gn —— macOS (Apple Silicon) 构建参数
+# ===========================================================================
+#
+# 由 scripts/build.sh 在 GitHub Actions（macos runner）中读取。
+# ⚠️ 严禁在本地执行 gn/ninja/autoninja。
+# ---------------------------------------------------------------------------
+
+is_debug = false
+is_official_build = true
+
+target_os = "mac"
+target_cpu = "arm64"
+
+symbol_level = 0
+blink_symbol_level = 0
+
+is_component_build = false
+enable_nacl = false
+
+chrome_pgo_phase = 0
+
+# macOS 上使用 ccache（工作流中通过 brew 安装）
+cc_wrapper = "ccache"
+
+use_thin_lto = false
+
+treat_warnings_as_errors = false

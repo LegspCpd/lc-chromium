@@ -1,0 +1,30 @@
+# ===========================================================================
+# args/windows.gn —— Windows x64 构建参数
+# ===========================================================================
+#
+# 由 scripts/build.sh 在 GitHub Actions（windows runner）中读取。
+# ⚠️ 严禁在本地执行 gn/ninja/autoninja。
+# ---------------------------------------------------------------------------
+
+is_debug = false
+is_official_build = true
+
+target_os = "win"
+target_cpu = "x64"
+
+symbol_level = 0
+blink_symbol_level = 0
+
+is_component_build = false
+enable_nacl = false
+
+chrome_pgo_phase = 0
+
+# Windows 上 ccache 不可用，改用 runner 自带的编译缓存能力（无）
+# ThinLTO 在 Windows runner 上耗时过长且磁盘占用高，这里关闭以保证 CI 可完成
+use_thin_lto = false
+
+treat_warnings_as_errors = false
+
+# 关闭不必要的组件，减小体积
+enable_swiftshader = true
