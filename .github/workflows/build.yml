@@ -30,9 +30,8 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: false
+# 刻意不设置 concurrency：不同提交的构建互不阻塞，可同时运行。
+# 同一 run 内的 Linux/Windows/macOS 由 matrix 并行执行。
 
 env:
   DEFAULT_CHROMIUM_VERSION: '158.0.8127.107'
