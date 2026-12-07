@@ -116,7 +116,7 @@ jobs:
             payload: lc-chromium-linux-x64-payload.tar.gz
           - name: Windows x64
             platform: windows
-            os: windows-2022
+            os: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
             gn_args: args/windows.gn
             payload: lc-chromium-win-x64-payload.zip
           - name: macOS arm64
@@ -128,7 +128,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 480
     # 托管 macOS runner 只有 14GB SSD，放不下 Chromium 构建；
-    # 用仓库变量 LC_RUNNER_MACOS 指向自托管 Mac 即可。失败不阻塞其他平台。
+    # 配置仓库变量 ENABLE_MACOS_BUILD=true 且 LC_RUNNER_MACOS 指向自托管 Mac 才会运行。
+    if: matrix.platform != 'mac' || vars.ENABLE_MACOS_BUILD == 'true'
     continue-on-error: ${{ matrix.platform == 'mac' }}
     env:
       CHROMIUM_VERSION: ${{ needs.prepare.outputs.version }}
@@ -373,7 +374,7 @@ jobs:
   package-macos:
     name: macOS 打包
     needs: [build, imgbed]
-    if: needs.build.result != 'cancelled'
+    if: needs.build.result != 'cancelled' && vars.ENABLE_MACOS_BUILD == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     continue-on-error: true

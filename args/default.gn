@@ -34,5 +34,8 @@ is_cfi = false
 # 沿用官方 sysroot，避免依赖构建机上的系统库版本
 use_sysroot = true
 
+# 不打包 Widevine DRM（多数定制构建不需要，减少编译与体积）
+enable_widevine = false
+
 # 警告不视为错误，避免上游代码在 CI 中因警告直接中断构建
 treat_warnings_as_errors = false
