@@ -47,7 +47,7 @@ jobs:
     name: Windows 编译
     needs: prepare
     runs-on: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
-    timeout-minutes: 300
+    timeout-minutes: 350
     env:
       CHROMIUM_VERSION: ${{ needs.prepare.outputs.version }}
       GN_ARGS_FILE: args/windows.gn
