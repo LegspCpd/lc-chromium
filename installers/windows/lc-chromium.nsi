@@ -16,7 +16,8 @@
 ; ===========================================================================
 
 Unicode true
-SetCompressor off          ; payload 本身已是压缩包，避免二次压缩浪费时间
+SetCompressor zlib
+SetCompress off            ; payload 本身已是压缩包，避免二次压缩浪费时间
 SetDatablockOptimize on
 
 !include "MUI2.nsh"

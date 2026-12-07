@@ -48,6 +48,23 @@ else
   echo "==> 复用缓存中的 depot_tools"
 fi
 export PATH="${DEPOT_TOOLS_DIR}:${PATH}"
+
+# 首次使用（或缓存缺失）时，depot_tools 需要先完成 python3 bootstrap，
+# 否则 fetch / gclient 会直接报 "python3_bin_reldir.txt not found"
+if [[ ! -f "${DEPOT_TOOLS_DIR}/python3_bin_reldir.txt" ]]; then
+  echo "==> 初始化 depot_tools（bootstrap）"
+  (
+    cd "${DEPOT_TOOLS_DIR}"
+    if [[ -x ./ensure_bootstrap ]]; then
+      ./ensure_bootstrap
+    elif [[ -x ./update_depot_tools ]]; then
+      ./update_depot_tools
+    else
+      echo "错误：depot_tools 中找不到 bootstrap 脚本" >&2
+      exit 1
+    fi
+  )
+fi
 export DEPOT_TOOLS_UPDATE="${DEPOT_TOOLS_UPDATE:-0}"
 
 # Windows：使用 runner 上已安装的 Visual Studio，避免下载整套工具链

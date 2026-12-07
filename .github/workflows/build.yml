@@ -121,7 +121,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/depot_tools
-          key: lc-depot-tools-v1
+          key: lc-depot-tools-${{ runner.os }}-v1
 
       - name: 缓存 ccache
         if: matrix.platform != 'windows'
@@ -305,7 +305,7 @@ jobs:
             echo
             echo "### 安装说明"
             echo
-            echo "- **Windows**：运行安装包后先选择安装盘符，安装目录固定为 \`<盘符>:\\\\lc-chromium\`，不再使用 \`C:\\\\Program Files\`。"
+            echo "- **Windows**：运行安装包后先选择安装盘符，安装目录固定为 \`<盘符>:\\lc-chromium\`，不再使用 \`C:\\\Program Files\`。"
             echo "- **Linux**：解压离线包运行 \`install.sh\`，或运行在线安装脚本；安装程序会让你确认安装目录（默认 \`/opt/lc-chromium\`）。"
             echo "- **macOS**：运行 \`install.command\` 或在线安装脚本，安装 \`lc-chromium.app\`，默认位置 \`~/Applications\`。"
             echo "- 在线安装程序优先从 GitHub Releases 下载完整包，GitHub 不可用时自动切换到图床备用地址。"
