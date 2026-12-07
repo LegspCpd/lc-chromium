@@ -49,21 +49,39 @@ else
 fi
 export PATH="${DEPOT_TOOLS_DIR}:${PATH}"
 
-# 首次使用（或缓存缺失）时，depot_tools 需要先完成 python3 bootstrap，
-# 否则 fetch / gclient 会直接报 "python3_bin_reldir.txt not found"
+# 首次使用（或缓存缺失）时，depot_tools 需要先完成 bootstrap，
+# 否则 fetch / gclient 会直接报 "python3_bin_reldir.txt not found"。
+# Windows 必须走 .bat 包装器，Linux/macOS 直接用 shell 版。
+IS_WINDOWS=0
+case "${CASE_OS}" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
+esac
+
+depot_cmd() {
+  if [[ "${IS_WINDOWS}" -eq 1 ]]; then
+    cmd //c "$@"
+  else
+    "$@"
+  fi
+}
+
 if [[ ! -f "${DEPOT_TOOLS_DIR}/python3_bin_reldir.txt" ]]; then
   echo "==> 初始化 depot_tools（bootstrap）"
-  (
-    cd "${DEPOT_TOOLS_DIR}"
-    if [[ -x ./ensure_bootstrap ]]; then
-      ./ensure_bootstrap
-    elif [[ -x ./update_depot_tools ]]; then
-      ./update_depot_tools
-    else
-      echo "错误：depot_tools 中找不到 bootstrap 脚本" >&2
-      exit 1
-    fi
-  )
+  if [[ "${IS_WINDOWS}" -eq 1 ]]; then
+    ( cd "${DEPOT_TOOLS_DIR}" && ( cmd //c ensure_bootstrap.bat || cmd //c update_depot_tools.bat ) ) || true
+  else
+    ( cd "${DEPOT_TOOLS_DIR}" && ( ./ensure_bootstrap || ./update_depot_tools ) ) || true
+  fi
+fi
+
+if [[ ! -f "${DEPOT_TOOLS_DIR}/python3_bin_reldir.txt" ]]; then
+  echo "==> bootstrap 未完成，直接运行 gclient 触发自更新"
+  ( cd "${DEPOT_TOOLS_DIR}" && depot_cmd gclient --version ) || true
+fi
+
+if [[ ! -f "${DEPOT_TOOLS_DIR}/python3_bin_reldir.txt" ]]; then
+  echo "错误：depot_tools bootstrap 失败（缺少 python3_bin_reldir.txt）" >&2
+  exit 1
 fi
 export DEPOT_TOOLS_UPDATE="${DEPOT_TOOLS_UPDATE:-0}"
 
@@ -77,8 +95,8 @@ fi
 cd "${CHROMIUM_ROOT}"
 
 if [[ ! -f .gclient ]]; then
-  echo "==> 初始化 Chromium 工作区（--no-hooks --no-history）"
-  fetch --nohooks --no-history chromium
+  echo "==> 初始化 Chromium 工作区（--nohooks --no-history）"
+  depot_cmd fetch --nohooks --no-history chromium
 else
   echo "==> 复用已存在的 Chromium 工作区"
 fi
@@ -97,9 +115,9 @@ git checkout --force "refs/tags/${CHROMIUM_VERSION}"
 # ---- 3. 同步第三方依赖并运行 hooks -----------------------------------------
 cd "${CHROMIUM_ROOT}"
 echo "==> gclient sync"
-gclient sync -D --no-history -j "${JOBS}"
+depot_cmd gclient sync -D --no-history -j "${JOBS}"
 
-echo "==> gclient runhooks（下载 clang、sysroot 等工具链）"
-gclient runhooks
+echo "==> depot_cmd gclient runhooks（下载 clang、sysroot 等工具链）"
+depot_cmd gclient runhooks
 
 echo "==> Chromium ${CHROMIUM_VERSION} 准备完成"

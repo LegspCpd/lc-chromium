@@ -63,6 +63,13 @@ fi
 
 cd "${CHROMIUM_SRC}"
 
+depot_cmd() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) cmd //c "$@" ;;
+    *) "$@" ;;
+  esac
+}
+
 GN_ARGS="$(cat "${GN_ARGS_FILE}")"
 if [[ -n "${EXTRA_GN_ARGS:-}" ]]; then
   GN_ARGS="${GN_ARGS}
@@ -70,10 +77,10 @@ ${EXTRA_GN_ARGS}"
 fi
 
 echo "==> 生成构建文件（${OUT_DIR}，参数来自 $(basename "${GN_ARGS_FILE}")）"
-gn gen "${OUT_DIR}" --args="${GN_ARGS}"
+depot_cmd gn gen "${OUT_DIR}" --args="${GN_ARGS}"
 
 echo "==> 开始编译目标: ${BUILD_TARGET}"
-autoninja -C "${OUT_DIR}" "${BUILD_TARGET}"
+depot_cmd autoninja -C "${OUT_DIR}" "${BUILD_TARGET}"
 
 echo "==> 编译完成，产物位于 ${CHROMIUM_SRC}/${OUT_DIR}"
 ccache --show-stats 2>/dev/null || true
