@@ -68,6 +68,15 @@ try {
     & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`""
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
+    # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度
+    try {
+        $dry = & cmd.exe /c 'ninja -C out/Release -n chrome 2>&1'
+        $remaining = ($dry | Where-Object { $_ -match '^\[' }).Count
+        Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
+    } catch {
+        Write-Host "==> dry-run 统计失败（忽略）"
+    }
+
     $log = Join-Path $repoRoot 'ninja-stage.log'
     Write-Host "==> 编译（预算 ${BudgetMinutes} 分钟）"
     $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'autoninja -C out/Release chrome' `
