@@ -158,7 +158,10 @@ jobs:
           if (Test-Path 'cache-restore\build-cache.zip') {
             & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
             if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
-            Write-Host '已恢复构建缓存'
+            $outDir = '.cache\chromium\src\out\Release'
+            $now = Get-Date
+            Get-ChildItem $outDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.LastWriteTime = $now }
+            Write-Host '已恢复构建缓存并刷新产物时间戳'
           } else {
             Write-Host '没有构建缓存，将从零开始'
           }

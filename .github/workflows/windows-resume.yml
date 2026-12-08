@@ -110,7 +110,16 @@ jobs:
           if (Test-Path 'cache-restore\build-cache.zip') {
             & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
             if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
-            Write-Host '已恢复构建缓存'
+            # 关键：重新下载的源码 mtime 比缓存里的产物新，ninja 会误判“全部过期”而重编。
+            # 把产物时间统一刷新到当前时间，保证增量编译真正生效。
+            $outDir = '.cache\chromium\src\out\Release'
+            $now = Get-Date
+            $count = 0
+            Get-ChildItem $outDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                $_.LastWriteTime = $now
+                $count++
+            }
+            Write-Host "已恢复构建缓存，并刷新 $count 个产物时间戳"
           } else {
             Write-Host '没有构建缓存，将从零开始'
           }
