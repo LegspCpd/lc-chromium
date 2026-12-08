@@ -31,3 +31,16 @@ treat_warnings_as_errors = false
 
 # 关闭不必要的组件，减小体积
 enable_swiftshader = true
+
+# ---- 提速 / 降内存（保留全部功能） ----
+# 跳过 WebUI 的 TypeScript 类型检查与压缩步骤，减少构建时间与内存峰值，
+# 不影响浏览器运行时功能。
+enable_js_type_check = false
+optimize_webui = false
+
+# 关闭 V8 指针压缩：链接内存占用更低，编译更快（运行时内存略增）
+v8_enable_pointer_compression = false
+
+# 降低链接并发内存在 16GB runner 上更稳
+use_thin_lto = false
+is_cfi = false
