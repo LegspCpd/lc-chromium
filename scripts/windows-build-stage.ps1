@@ -1,0 +1,104 @@
+# ===========================================================================
+# scripts/windows-build-stage.ps1
+# ---------------------------------------------------------------------------
+# 仅限 GitHub Actions 使用！
+#
+# Windows 全量编译在 4 核 runner 上往往超过单个 Job 的 6 小时上限。
+# 这里把编译切成若干「阶段」：每阶段限时编译，结束后把 out\Release 打包成
+# build-cache.zip，下一阶段恢复后继续（ninja 依据已有产物增量推进）。
+#
+# 环境变量：
+#   CHROMIUM_ROOT    Chromium 工作区（默认 .cache\chromium）
+#   GN_ARGS_FILE     GN 参数文件（args\windows.gn）
+#   STAGE_BUDGET     本阶段编译预算（分钟）
+# ===========================================================================
+param(
+    [int]$BudgetMinutes = 0
+)
+
+$ErrorActionPreference = 'Stop'
+
+if ($env:GITHUB_ACTIONS -ne 'true') {
+    Write-Error 'scripts/windows-build-stage.ps1 只允许在 GitHub Actions 中运行。'
+    exit 1
+}
+
+if ($BudgetMinutes -le 0) {
+    $BudgetMinutes = if ($env:STAGE_BUDGET) { [int]$env:STAGE_BUDGET } else { 180 }
+}
+
+$repoRoot = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { $PWD.Path }
+$chromiumRoot = if ($env:CHROMIUM_ROOT) { $env:CHROMIUM_ROOT } else { Join-Path $repoRoot '.cache\chromium' }
+$src = Join-Path $chromiumRoot 'src'
+$out = Join-Path $src 'out\Release'
+$chromeExe = Join-Path $out 'chrome.exe'
+
+if (-not (Test-Path $src)) {
+    Write-Error "找不到 Chromium 源码目录：$src"
+    exit 1
+}
+
+if (Test-Path $chromeExe) {
+    Write-Host 'chrome.exe 已存在，本阶段无需编译'
+    exit 0
+}
+
+$depotTools = if ($env:DEPOT_TOOLS_DIR) { $env:DEPOT_TOOLS_DIR } else { Join-Path $repoRoot '.cache\depot_tools' }
+$env:PATH = "$depotTools;$env:PATH"
+
+# 与本仓库 build.sh 相同的工具链设置
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+$env:GYP_MSVS_VERSION = '2022'
+if (-not $env:GYP_MSVS_OVERRIDE_PATH) {
+    $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vs) {
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        }
+        if ($vs) { $env:GYP_MSVS_OVERRIDE_PATH = $vs.Trim() }
+    }
+}
+
+Push-Location $src
+try {
+    $gnArgsFile = Join-Path $repoRoot ($(if ($env:GN_ARGS_FILE) { $env:GN_ARGS_FILE } else { 'args\windows.gn' }))
+    $gnArgs = Get-Content $gnArgsFile -Raw
+    Write-Host "==> gn gen（参数来自 $gnArgsFile）"
+    & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`""
+    if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
+
+    $log = Join-Path $repoRoot 'ninja-stage.log'
+    Write-Host "==> 编译（预算 ${BudgetMinutes} 分钟）"
+    $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'autoninja -C out/Release chrome' `
+        -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $timeoutMs = $BudgetMinutes * 60 * 1000
+    if (-not $proc.WaitForExit($timeoutMs)) {
+        Write-Host '本阶段预算用完，终止并保存进度'
+        & taskkill.exe /T /F /PID $proc.Id | Out-Null
+        Start-Sleep -Seconds 10
+    } else {
+        Write-Host "编译进程退出码：$($proc.ExitCode)"
+    }
+
+    Get-Content $log -Tail 40 -ErrorAction SilentlyContinue
+
+    if (Test-Path $chromeExe) {
+        Write-Host '编译完成'
+        'true' | Out-File -FilePath (Join-Path $repoRoot 'build-finished.txt') -Encoding ascii
+        exit 0
+    }
+
+    Write-Host '编译未完成，打包构建目录供下一阶段续跑'
+    'false' | Out-File -FilePath (Join-Path $repoRoot 'build-finished.txt') -Encoding ascii
+
+    $cache = Join-Path $repoRoot 'build-cache.zip'
+    if (Test-Path $cache) { Remove-Item -Force $cache }
+    & 7z.exe a -tzip -mx=1 $cache 'out\Release' | Out-Null
+    if ($LASTEXITCODE -ge 2) { throw "7z 打包失败：$LASTEXITCODE" }
+    $sizeGb = [math]::Round((Get-Item $cache).Length / 1GB, 2)
+    Write-Host "构建缓存：$cache（$sizeGb GB）"
+    exit 0
+} finally {
+    Pop-Location
+}

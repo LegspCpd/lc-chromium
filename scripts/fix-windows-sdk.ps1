@@ -3,12 +3,9 @@
 # ---------------------------------------------------------------------------
 # 仅限 GitHub Actions 使用！
 #
-# 新镜像里的 Visual Studio 18 期望 Windows SDK 10.0.28000.0，但镜像只装了
-# 较低版本的 SDK，导致 Chromium 的 setup_toolchain.py 报：
-#   Path "...\Windows Kits\10\include\10.0.28000.0\um" ... does not exist
-#
-# 这里用目录联接（junction）把缺失版本映射到实际已安装的最新 SDK，
-# 让 VS 的工具链脚本能正常找到头文件、库和工具。
+# 新镜像里的 Visual Studio 18 期望 Windows SDK 10.0.28000.0，但镜像并未安装。
+# 这里按微软官方方式安装该 SDK（与 ungoogled-chromium-windows 的做法一致）；
+# 若安装失败，再退化为「目录联接」到已安装的 SDK，保证 gn gen 能继续。
 # ===========================================================================
 $ErrorActionPreference = 'Stop'
 
@@ -18,49 +15,47 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 }
 
 $kits = 'C:\Program Files (x86)\Windows Kits\10'
-if (-not (Test-Path $kits)) {
-    Write-Host '未找到 Windows Kits，跳过'
+$required = '10.0.28000.0'
+$target = Join-Path $kits "Include\$required"
+
+if (Test-Path $target) {
+    Write-Host "Windows SDK $required 已安装"
     exit 0
 }
 
-$requiredVersions = @('10.0.28000.0')
+try {
+    $installer = "$env:TEMP\winsdksetup.exe"
+    Invoke-WebRequest -Uri 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $installer
+    $features = '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.DesktopCPPArm64 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off'
+    $proc = Start-Process -FilePath $installer -ArgumentList $features -PassThru -Wait
+    if ($proc.ExitCode -ne 0) { throw "winsdksetup.exe 退出码 $($proc.ExitCode)" }
+    if (Test-Path $target) {
+        Write-Host "Windows SDK $required 安装完成"
+        exit 0
+    }
+    throw '安装完成后仍未找到 SDK 目录'
+} catch {
+    Write-Host "官方 SDK 安装失败：$($_.Exception.Message)，改用目录联接兜底"
+}
 
+# ---- 兜底：把缺失版本联接到已安装的最新 SDK -------------------------------
 $includeDir = Join-Path $kits 'Include'
 $installed = @(Get-ChildItem $includeDir -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^10\.\d+' } |
-    Sort-Object Name)
+    Where-Object { $_.Name -match '^10\.\d+' } | Sort-Object Name)
 if ($installed.Count -eq 0) {
-    Write-Host '未发现任何已安装的 SDK include，跳过'
-    exit 0
+    Write-Host '未发现任何已安装 SDK，无法兜底'
+    exit 1
 }
 $latest = $installed[-1].Name
-Write-Host "已安装 SDK：$($installed.Name -join ', ')；将使用 $latest"
+Write-Host "将 $required 联接到已安装的 $latest"
 
-$pairs = @(
-    @{ Root = 'Include'; Sub = '' },
-    @{ Root = 'Lib';     Sub = 'um' },
-    @{ Root = 'Lib';     Sub = 'ucrt' },
-    @{ Root = 'bin';     Sub = '' }
-)
-
-foreach ($ver in $requiredVersions) {
-    if ($ver -eq $latest) { continue }
-    foreach ($p in $pairs) {
-        $base = Join-Path $kits $p.Root
-        $target = if ($p.Sub) { Join-Path (Join-Path $base $ver) $p.Sub } else { Join-Path $base $ver }
-        $source = if ($p.Sub) { Join-Path (Join-Path $base $latest) $p.Sub } else { Join-Path $base $latest }
-
-        if (-not (Test-Path $source)) { continue }
-        if (Test-Path $target) { continue }
-
-        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-        try {
-            New-Item -ItemType Junction -Path $target -Target $source | Out-Null
-            Write-Host "已创建联接：$target -> $source"
-        } catch {
-            Write-Host "创建联接失败（可忽略）：$target -> $source : $($_.Exception.Message)"
-        }
-    }
+foreach ($sub in @('Include', 'Lib\um', 'Lib\ucrt', 'bin')) {
+    $root = Join-Path $kits $sub
+    $link = Join-Path $root $required
+    $src = Join-Path $root $latest
+    if (-not (Test-Path $src)) { continue }
+    if (Test-Path $link) { continue }
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    New-Item -ItemType Junction -Path $link -Target $src | Out-Null
+    Write-Host "已联接 $link -> $src"
 }
-
-Write-Host 'Windows SDK 检查完成'

@@ -1,8 +1,9 @@
 # ===========================================================================
-# Windows 专用构建线
+# Windows 专用构建线（分阶段续跑）
 # ---------------------------------------------------------------------------
-# 仅构建 Windows（x64）：编译 → 离线/在线安装包 → 验证 → 备用镜像 → Release。
-# 只允许手动触发，避免与主流水线互相干扰。
+# Windows 全量编译在 4 核 runner 上会超过单个 Job 的 6 小时上限，
+# 因此拆成两个编译阶段：每阶段限时编译，结束后把 out\Release 打包为 Artifact，
+# 下一阶段恢复后继续（ninja 增量推进）。
 #
 # 【核心约束】本仓库严禁在本地下载或编译 Chromium 源码。
 # ===========================================================================
@@ -43,8 +44,8 @@ jobs:
             git apply --stat "$f" >/dev/null || { echo "错误：补丁格式非法 $line" >&2; exit 1; }
           done < patches/series
 
-  build:
-    name: Windows 编译
+  build-1:
+    name: Windows 编译（阶段 1/2）
     needs: prepare
     runs-on: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
     timeout-minutes: 350
@@ -71,20 +72,13 @@ jobs:
           path: .cache/depot_tools
           key: lc-depot-tools-windows-v1
 
-      - name: 缓存 Chromium 源码（best-effort）
-        uses: actions/cache@v4
-        continue-on-error: true
-        with:
-          path: .cache/chromium
-          key: lc-src-windows-${{ env.CHROMIUM_VERSION }}
-
       - name: 配置 Git
         shell: pwsh
         run: |
           git config --global core.longpaths true
           git config --global core.autocrlf false
 
-      - name: 修补 Windows SDK 版本
+      - name: 安装 Windows SDK
         shell: pwsh
         run: ./scripts/fix-windows-sdk.ps1
 
@@ -94,14 +88,102 @@ jobs:
       - name: 应用补丁
         run: bash scripts/apply-patches.sh
 
-      - name: 编译 chrome
-        run: bash scripts/build.sh
+      - name: 编译阶段 1
+        shell: pwsh
+        run: ./scripts/windows-build-stage.ps1 -BudgetMinutes 200
+
+      - name: 上传构建缓存
+        if: hashFiles('build-cache.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-cache-1
+          path: build-cache.zip
+          compression-level: 0
+          retention-days: 3
+
+  build-2:
+    name: Windows 编译（阶段 2/2）
+    needs: [prepare, build-1]
+    runs-on: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
+    timeout-minutes: 350
+    env:
+      CHROMIUM_VERSION: ${{ needs.prepare.outputs.version }}
+      GN_ARGS_FILE: args/windows.gn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 释放磁盘空间
+        shell: pwsh
+        run: |
+          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome')) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Get-PSDrive C | Select-Object Used,Free
+
+      - name: 缓存 depot_tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/depot_tools
+          key: lc-depot-tools-windows-v1
+
+      - name: 配置 Git
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: 安装 Windows SDK
+        shell: pwsh
+        run: ./scripts/fix-windows-sdk.ps1
+
+      - name: 下载 Chromium
+        run: bash scripts/download-chromium.sh
+
+      - name: 应用补丁
+        run: bash scripts/apply-patches.sh
+
+      - name: 恢复构建缓存
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: build-cache-1
+          path: cache-restore
+
+      - name: 解压构建缓存
+        shell: pwsh
+        run: |
+          if (Test-Path 'cache-restore\build-cache.zip') {
+            & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
+            if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
+            Write-Host '已恢复构建缓存'
+          } else {
+            Write-Host '没有构建缓存，将从零开始'
+          }
+
+      - name: 编译阶段 2
+        shell: pwsh
+        run: ./scripts/windows-build-stage.ps1 -BudgetMinutes 200
+
+      - name: 上传构建缓存
+        if: hashFiles('build-cache.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-cache-2
+          path: build-cache.zip
+          compression-level: 0
+          retention-days: 3
 
       - name: 打包 payload
+        if: hashFiles('.cache/chromium/src/out/Release/chrome.exe') != ''
         shell: pwsh
         run: ./scripts/package-windows.ps1
 
-      - uses: actions/upload-artifact@v4
+      - name: 上传 payload
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        uses: actions/upload-artifact@v4
         with:
           name: payload-windows
           path: dist/lc-chromium-win-x64-payload.zip
@@ -109,7 +191,8 @@ jobs:
 
   package-offline:
     name: Windows 离线安装包
-    needs: [prepare, build]
+    needs: [prepare, build-2]
+    if: needs.build-2.result == 'success'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -134,7 +217,8 @@ jobs:
 
   mirror:
     name: 备用镜像
-    needs: [prepare, build]
+    needs: [prepare, build-2]
+    if: needs.build-2.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     continue-on-error: true
@@ -164,7 +248,8 @@ jobs:
 
   package-online:
     name: Windows 在线安装包
-    needs: [prepare, build, mirror]
+    needs: [prepare, build-2, mirror]
+    if: needs.build-2.result == 'success'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -198,7 +283,8 @@ jobs:
 
   verify:
     name: 产物验证
-    needs: [prepare, build, package-offline, package-online]
+    needs: [prepare, build-2, package-offline, package-online]
+    if: needs.build-2.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -211,17 +297,11 @@ jobs:
         run: bash scripts/test-payload.sh windows "release/lc-chromium-win-x64-payload.zip"
       - name: 完整性校验
         run: bash scripts/verify-integrity.sh release
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: verify-log-windows
-          path: release/verify-report.txt
-          if-no-files-found: ignore
-          retention-days: 7
 
   release:
     name: 发布 Windows 产物
-    needs: [prepare, package-offline, package-online, verify]
+    needs: [prepare, build-2, package-offline, package-online, verify]
+    if: needs.build-2.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -235,10 +315,10 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cp release/*.exe out/ 2>/dev/null || true
-          cp release/SHA256SUMS.txt out/ 2>/dev/null || true
           cat > body.md <<'EOF'
           ### Windows x64
 
+          安装时先选择盘符，安装目录固定为 `<盘符>:\lc-chromium`。
           在线安装包优先从 GitHub 下载，失败时自动切换到备用镜像。
           EOF
       - uses: softprops/action-gh-release@v2
@@ -247,9 +327,7 @@ jobs:
           name: lc-chromium ${{ needs.prepare.outputs.version }}
           body_path: body.md
           append_body: true
-          files: |
-            out/*.exe
-            out/*.txt
+          files: out/*.exe
           draft: false
           prerelease: false
           fail_on_unmatched_files: false
