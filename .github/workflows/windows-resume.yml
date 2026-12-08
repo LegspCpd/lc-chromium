@@ -1,0 +1,195 @@
+# ===========================================================================
+# Windows 续跑（从上一轮的构建缓存继续编译并出包）
+# ---------------------------------------------------------------------------
+# 用途：分阶段编译未能在预算内完成时，用上一轮 run 的 build-cache 继续。
+#
+# 输入：
+#   run_id    上一轮 run 的编号（必填）
+#   artifact  缓存 Artifact 名称（默认 build-cache-2）
+#   budget    本阶段编译预算分钟（默认 200）
+#
+# 【核心约束】本仓库严禁在本地下载或编译 Chromium 源码。
+# ===========================================================================
+name: Windows resume build
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '上一轮 run id'
+        required: true
+        type: string
+      artifact:
+        description: '缓存 Artifact 名称'
+        required: false
+        default: build-cache-2
+        type: string
+      budget:
+        description: '本阶段编译预算（分钟）'
+        required: false
+        default: '200'
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  DEPOT_TOOLS_DIR: ${{ github.workspace }}/.cache/depot_tools
+  CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  prepare:
+    name: 版本检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          V="$(tr -d '[:space:]' < version.txt)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+  resume:
+    name: 续跑编译与打包
+    needs: prepare
+    runs-on: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
+    timeout-minutes: 350
+    env:
+      CHROMIUM_VERSION: ${{ needs.prepare.outputs.version }}
+      GN_ARGS_FILE: args/windows.gn
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      STAGE_BUDGET: ${{ inputs.budget }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 释放磁盘空间
+        shell: pwsh
+        run: |
+          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome')) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Get-PSDrive C | Select-Object Used,Free
+
+      - name: 缓存 depot_tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/depot_tools
+          key: lc-depot-tools-windows-v1
+
+      - name: 配置 Git
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: 安装 Windows SDK
+        shell: pwsh
+        run: ./scripts/fix-windows-sdk.ps1
+
+      - name: 下载 Chromium
+        run: bash scripts/download-chromium.sh
+
+      - name: 应用补丁
+        run: bash scripts/apply-patches.sh
+
+      - name: 下载上一轮构建缓存
+        continue-on-error: true
+        run: |
+          gh run download "${{ inputs.run_id }}" --name "${{ inputs.artifact }}" -D cache-restore --repo "${{ github.repository }}"
+
+      - name: 解压构建缓存
+        shell: pwsh
+        run: |
+          if (Test-Path 'cache-restore\build-cache.zip') {
+            & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
+            if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
+            Write-Host '已恢复构建缓存'
+          } else {
+            Write-Host '没有构建缓存，将从零开始'
+          }
+
+      - name: 编译
+        shell: pwsh
+        run: ./scripts/windows-build-stage.ps1 -BudgetMinutes ([int]"${{ inputs.budget }}")
+
+      - name: 上传构建缓存
+        if: hashFiles('build-cache.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-cache-resumed
+          path: build-cache.zip
+          compression-level: 0
+          retention-days: 3
+
+      - name: 打包 payload
+        if: hashFiles('.cache/chromium/src/out/Release/chrome.exe') != ''
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: 安装 NSIS
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: 生成安装包
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: bash scripts/make-installers.sh
+
+      - name: 上传产物
+        if: hashFiles('dist/*.exe') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-resumed
+          path: |
+            dist/*.exe
+            dist/lc-chromium-win-x64-payload.zip
+          retention-days: 7
+
+  release:
+    name: 发布
+    needs: [prepare, resume]
+    if: needs.resume.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: windows-resumed
+          path: release
+      - name: 发布
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp release/*.exe out/ 2>/dev/null || true
+          if [ -z "$(ls -A out 2>/dev/null)" ]; then
+            echo "本轮没有产出安装包（编译仍未完成），跳过发布"
+            exit 0
+          fi
+          cat > body.md <<'EOF'
+          ### Windows x64
+
+          安装时先选择盘符，安装目录固定为 `<盘符>:\lc-chromium`。
+          在线安装包优先从 GitHub 下载，失败时自动切换到备用镜像。
+          EOF
+      - uses: softprops/action-gh-release@v2
+        if: hashFiles('out/*.exe') != ''
+        with:
+          tag_name: lc-${{ needs.prepare.outputs.version }}
+          name: lc-chromium ${{ needs.prepare.outputs.version }}
+          body_path: body.md
+          append_body: true
+          files: out/*.exe
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: false
