@@ -124,6 +124,12 @@ jobs:
             Write-Host '没有构建缓存，将从零开始'
           }
 
+      - name: 清理缓存压缩包释放磁盘
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force 'cache-restore' -ErrorAction SilentlyContinue
+          Get-PSDrive C | Select-Object Used,Free
+
       - name: 编译
         shell: pwsh
         run: ./scripts/windows-build-stage.ps1 -BudgetMinutes ([int]"${{ inputs.budget }}")
