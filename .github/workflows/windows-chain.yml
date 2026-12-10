@@ -1,0 +1,196 @@
+# ===========================================================================
+# Windows 连续构建（自动接力的分段编译）
+# ---------------------------------------------------------------------------
+# 每段最多编译 3 小时：结束时若还没出 chrome.exe，就把 out\Release 打包成
+# Artifact，并自动触发下一段（携带本段 run id 与 Artifact 名），直到编译完成，
+# 然后在同一段里完成 payload、在线/离线安装包、验证与 Release 发布。
+#
+# 手动启动：Actions → Windows chain build → Run workflow
+#   stage=1, run_id 留空、artifact 留空 即可从零开始；
+#   也可以指定已有缓存的 run_id / artifact 继续。
+# ===========================================================================
+name: Windows chain build
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: '当前阶段编号（从 1 开始）'
+        required: false
+        default: '1'
+        type: string
+      run_id:
+        description: '要恢复缓存的 run id（留空表示从零开始）'
+        required: false
+        default: ''
+        type: string
+      artifact:
+        description: '要恢复的缓存 Artifact 名（留空表示从零开始）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  DEPOT_TOOLS_DIR: ${{ github.workspace }}/.cache/depot_tools
+  CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
+  PYTHONIOENCODING: utf-8
+  LC_NINJA_JOBS: '3'
+  STAGE_BUDGET_MINUTES: '180'
+  MAX_STAGES: '24'
+
+jobs:
+  build:
+    name: Windows 阶段 ${{ inputs.stage }}
+    runs-on: ${{ vars.LC_RUNNER_WINDOWS || 'windows-2025' }}
+    timeout-minutes: 350
+    env:
+      GN_ARGS_FILE: args/windows.gn
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 读取版本
+        id: version
+        shell: bash
+        run: |
+          V="$(tr -d '[:space:]' < version.txt)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "CHROMIUM_VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: 释放磁盘空间
+        shell: pwsh
+        run: |
+          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome')) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Get-PSDrive C | Select-Object Used,Free
+
+      - name: 缓存 depot_tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/depot_tools
+          key: lc-depot-tools-windows-v1
+
+      - name: 配置 Git
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: 安装 Windows SDK
+        shell: pwsh
+        run: ./scripts/fix-windows-sdk.ps1
+
+      - name: 下载 Chromium
+        run: bash scripts/download-chromium.sh
+
+      - name: 应用补丁
+        run: bash scripts/apply-patches.sh
+
+      - name: 恢复上一段缓存
+        if: inputs.run_id != '' && inputs.artifact != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          gh run download "${{ inputs.run_id }}" --name "${{ inputs.artifact }}" -D cache-restore --repo "${{ github.repository }}"
+
+      - name: 解压缓存并刷新时间戳
+        shell: pwsh
+        run: |
+          if (Test-Path 'cache-restore\build-cache.zip') {
+            & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
+            if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
+            $outDir = '.cache\chromium\src\out\Release'
+            $now = Get-Date
+            Get-ChildItem $outDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.LastWriteTime = $now }
+            Remove-Item -Recurse -Force 'cache-restore' -ErrorAction SilentlyContinue
+            Write-Host '已恢复缓存并刷新时间戳'
+          } else {
+            Write-Host '没有可用缓存，从零编译'
+          }
+          Get-PSDrive C | Select-Object Used,Free
+
+      - name: 编译（限时）
+        shell: pwsh
+        run: ./scripts/windows-build-stage.ps1 -BudgetMinutes ([int]$env:STAGE_BUDGET_MINUTES)
+
+      # ---------------- 已完成：打包 + 发布 ----------------
+      - name: 打包 payload
+        if: hashFiles('.cache/chromium/src/out/Release/chrome.exe') != ''
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: 安装 NSIS
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: 生成安装包
+        if: hashFiles('dist/lc-chromium-win-x64-payload.zip') != ''
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/make-installers.sh
+
+      - name: 产物自检
+        if: hashFiles('dist/*.exe') != ''
+        shell: bash
+        run: |
+          mkdir -p release
+          cp dist/*.exe release/
+          bash scripts/verify-integrity.sh release
+
+      - name: 发布 Release
+        if: hashFiles('release/*.exe') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat > body.md <<'EOF'
+          ### Windows x64
+
+          安装时先选择盘符，安装目录固定为 `<盘符>:\lc-chromium`。
+          在线安装包优先从 GitHub 下载，失败时自动切换到备用镜像。
+          EOF
+          gh release view "lc-${VERSION}" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "lc-${VERSION}" --repo "${{ github.repository }}" --title "lc-chromium ${VERSION}" --notes-file body.md
+          gh release upload "lc-${VERSION}" release/*.exe --repo "${{ github.repository }}" --clobber
+
+      # ---------------- 未完成：保存缓存并接力下一段 ----------------
+      - name: 上传本段缓存
+        if: hashFiles('build-cache.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-cache
+          path: build-cache.zip
+          compression-level: 0
+          retention-days: 7
+
+      - name: 触发下一段
+        if: hashFiles('build-cache.zip') != '' && !cancelled()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NEXT=$(( ${{ inputs.stage }} + 1 ))
+          if [ "$NEXT" -gt ${{ env.MAX_STAGES }} ]; then
+            echo "已达到最大阶段数 ${{ env.MAX_STAGES }}，停止接力" >&2
+            exit 1
+          fi
+          echo "第 ${{ inputs.stage }} 段未完成，触发第 $NEXT 段"
+          gh workflow run windows-chain.yml \
+            --ref "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            -f stage="$NEXT" \
+            -f run_id="${{ github.run_id }}" \
+            -f artifact="build-cache"
