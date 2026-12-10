@@ -79,7 +79,10 @@ try {
 
     $log = Join-Path $repoRoot 'ninja-stage.log'
     Write-Host "==> 编译（预算 ${BudgetMinutes} 分钟）"
-    $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'autoninja -C out/Release chrome' `
+    # 限制并行度：16GB 内存的 runner 上 -j4 容易在链接阶段把 agent 挤爆（runner 失联）
+    $jobs = if ($env:LC_NINJA_JOBS) { $env:LC_NINJA_JOBS } else { '3' }
+    Write-Host "==> ninja 并行度：$jobs"
+    $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "autoninja -j $jobs -C out/Release chrome" `
         -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $timeoutMs = $BudgetMinutes * 60 * 1000
     if (-not $proc.WaitForExit($timeoutMs)) {
