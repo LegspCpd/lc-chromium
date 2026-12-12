@@ -64,8 +64,14 @@ Push-Location $src
 try {
     $gnArgsFile = Join-Path $repoRoot ($(if ($env:GN_ARGS_FILE) { $env:GN_ARGS_FILE } else { 'args\windows.gn' }))
     $gnArgs = Get-Content $gnArgsFile -Raw
-    Write-Host "==> gn gen（参数来自 $gnArgsFile）"
-    & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`""
+    # 已存在构建文件时不要再 gn gen：重新生成 build.ninja 会让 ninja 认为
+    # 依赖图变化，从而丢弃上一段的增量进度（接力时尤其致命）。
+    if (Test-Path 'out/Release/build.ninja') {
+        Write-Host '==> 复用已有 build.ninja，跳过 gn gen'
+    } else {
+        Write-Host "==> gn gen（参数来自 $gnArgsFile）"
+        & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`""
+    }
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度
