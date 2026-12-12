@@ -39,7 +39,7 @@ env:
   CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
   PYTHONIOENCODING: utf-8
   LC_NINJA_JOBS: '3'
-  STAGE_BUDGET_MINUTES: '180'
+  STAGE_BUDGET_MINUTES: '240'
   MAX_STAGES: '24'
 
 jobs:
