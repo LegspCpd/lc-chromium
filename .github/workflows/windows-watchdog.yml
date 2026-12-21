@@ -1,0 +1,63 @@
+# ===========================================================================
+# Windows 构建看门狗
+# ---------------------------------------------------------------------------
+# 每 30 分钟检查一次：
+#   1. 是否已有 Windows chain 构建在排队/运行 → 有就什么都不做；
+#   2. 当前版本的 Release 是否已有安装包（.exe）→ 有就什么都不做；
+#   3. 否则自动从最近一次有效缓存续跑，没有缓存就从零开始。
+#
+# 目的：构建失败、runner 掉线、用户关掉电脑时，都能自行恢复推进。
+# ===========================================================================
+name: Windows watchdog
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  watchdog:
+    name: 检查并自动续跑
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 决策并触发
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < version.txt)"
+          echo "当前版本：$VERSION"
+
+          running="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.name == "Windows chain build") | select(.status == "in_progress" or .status == "queued")] | length')"
+          if [ "${running}" -gt 0 ]; then
+            echo "已有 ${running} 个接力任务在跑，跳过"
+            exit 0
+          fi
+
+          assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq --arg tag "lc-${VERSION}" '[.[] | select(.tag_name == $tag) | .assets[] | select(.name | endswith(".exe"))] | length')"
+          if [ "${assets}" -gt 0 ]; then
+            echo "版本 ${VERSION} 已有 ${assets} 个安装包，跳过"
+            exit 0
+          fi
+
+          mapfile -t cache < <(bash scripts/find-latest-cache.sh)
+          RUN_ID="${cache[0]:-}"
+          ARTIFACT="${cache[1]:-}"
+          echo "最新缓存：run=${RUN_ID:-无} artifact=${ARTIFACT:-无}"
+
+          if [ -n "${RUN_ID}" ] && [ -n "${ARTIFACT}" ]; then
+            gh workflow run windows-chain.yml --ref main -f stage=1 \
+              -f run_id="${RUN_ID}" -f artifact="${ARTIFACT}"
+          else
+            gh workflow run windows-chain.yml --ref main -f stage=1
+          fi
+          echo "已触发新的接力任务"

@@ -194,3 +194,29 @@ jobs:
             -f stage="$NEXT" \
             -f run_id="${{ github.run_id }}" \
             -f artifact="build-cache"
+
+      # ---------------- 失败自愈：自动从最近一次有效缓存续跑 ----------------
+      - name: 失败后自动续跑
+        if: failure() && !cancelled()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NEXT=$(( ${{ inputs.stage }} + 1 ))
+          if [ "$NEXT" -gt ${{ env.MAX_STAGES }} ]; then
+            echo "达到最大阶段数，停止" >&2
+            exit 0
+          fi
+          mapfile -t cache < <(bash scripts/find-latest-cache.sh)
+          RUN_ID="${cache[0]:-}"
+          ARTIFACT="${cache[1]:-}"
+          echo "最新可用缓存：run=${RUN_ID:-无} artifact=${ARTIFACT:-无}"
+          if [ -n "$RUN_ID" ] && [ -n "$ARTIFACT" ]; then
+            gh workflow run windows-chain.yml --ref "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" -f stage="$NEXT" \
+              -f run_id="$RUN_ID" -f artifact="$ARTIFACT"
+          else
+            gh workflow run windows-chain.yml --ref "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" -f stage="$NEXT"
+          fi
