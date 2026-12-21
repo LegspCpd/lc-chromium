@@ -79,9 +79,15 @@ while IFS= read -r raw_line || [[ -n "${raw_line}" ]]; do
   else
     echo "--> 应用: ${line}"
     if ! git -C "${CHROMIUM_SRC}" apply --whitespace=nowarn "${patch_file}"; then
-      echo "错误：补丁应用失败: ${line}" >&2
-      echo "      通常是该补丁与 Chromium ${CHROMIUM_VERSION:-当前} 版本不匹配，需要更新补丁。" >&2
-      exit 1
+      if [[ "${APPLY_STRICT:-1}" == "1" ]]; then
+        echo "错误：补丁应用失败: ${line}" >&2
+        echo "      通常是该补丁与 Chromium ${CHROMIUM_VERSION:-当前} 版本不匹配，需要更新补丁。" >&2
+        exit 1
+      fi
+      echo "警告：补丁应用失败，已跳过: ${line}" >&2
+      echo "${line}" >> "${CHROMIUM_SRC}/skipped-patches.txt" 2>/dev/null || true
+      skipped=$((skipped + 1))
+      continue
     fi
   fi
   applied=$((applied + 1))

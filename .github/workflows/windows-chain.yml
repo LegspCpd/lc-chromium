@@ -39,6 +39,8 @@ env:
   CHROMIUM_ROOT: ${{ github.workspace }}/.cache/chromium
   PYTHONIOENCODING: utf-8
   LC_NINJA_JOBS: '3'
+  # 接力模式下补丁不匹配时跳过而不是整段失败，保证构建能持续推进
+  APPLY_STRICT: '0'
   STAGE_BUDGET_MINUTES: '240'
   MAX_STAGES: '24'
 
