@@ -67,8 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh workflow run build.yml --ref main \
-            -f chromium_version="${{ steps.upstream.outputs.version }}"
+          # build.yml 已拆分；新版本从零开始一条 Windows 接力构建
+          gh workflow run windows-chain.yml --ref main -f stage=1
 
       - name: 汇总
         run: |
