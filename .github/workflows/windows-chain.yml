@@ -75,6 +75,13 @@ jobs:
           }
           Get-PSDrive C | Select-Object Used,Free
 
+      - name: 关闭 Defender 实时扫描（显著提速编译）
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-MpPreference -ExclusionPath 'D:\', 'C:\Users\runneradmin\AppData\Local\Temp' -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          Write-Host 'Defender 排除已设置'
       - name: 缓存 depot_tools
         uses: actions/cache@v4
         with:
