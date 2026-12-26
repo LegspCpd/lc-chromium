@@ -75,9 +75,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度
+    # （ninja -n 逐行输出将要执行的命令，统计非空且非 ninja 提示的行数）
     try {
         $dry = & cmd.exe /c 'ninja -C out/Release -n chrome 2>&1'
-        $remaining = ($dry | Where-Object { $_ -match '^\[' }).Count
+        $remaining = ($dry | Where-Object { $_ -and ($_.Trim() -ne '') -and ($_ -notmatch '^ninja:') }).Count
         Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
     } catch {
         Write-Host "==> dry-run 统计失败（忽略）"

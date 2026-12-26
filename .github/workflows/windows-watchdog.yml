@@ -43,7 +43,7 @@ jobs:
           fi
 
           assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
-            --jq --arg tag "lc-${VERSION}" '[.[] | select(.tag_name == $tag) | .assets[] | select(.name | endswith(".exe"))] | length')"
+            --jq "[.[] | select(.tag_name == \"lc-${VERSION}\") | .assets[] | select(.name | endswith(\".exe\"))] | length")"
           if [ "${assets}" -gt 0 ]; then
             echo "版本 ${VERSION} 已有 ${assets} 个安装包，跳过"
             exit 0

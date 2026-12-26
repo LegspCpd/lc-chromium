@@ -42,7 +42,7 @@ env:
   # 接力模式下补丁不匹配时跳过而不是整段失败，保证构建能持续推进
   APPLY_STRICT: '0'
   STAGE_BUDGET_MINUTES: '240'
-  MAX_STAGES: '24'
+  MAX_STAGES: '100'
 
 jobs:
   build:
@@ -119,9 +119,21 @@ jobs:
             if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
             $outDir = '.cache\chromium\src\out\Release'
             $now = Get-Date
-            Get-ChildItem $outDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.LastWriteTime = $now }
+            # 长路径安全刷新：.NET 枚举加 \\?\ 前缀（Chromium 目录大量超过 260 字符，
+            # Get-ChildItem -Recurse 遇到会静默跳过，导致 ninja 把缓存产物判为过期而整段重编）
+            $root = '\\?\' + (Resolve-Path $outDir).ProviderPath
+            $opts = [System.IO.EnumerationOptions]::new()
+            $opts.RecurseSubdirectories = $true
+            $opts.IgnoreInaccessible = $true
+            $opts.AttributesToSkip = [System.IO.FileAttributes]::ReparsePoint
+            $touched = 0
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($root, '*', $opts)) {
+              [System.IO.File]::SetLastWriteTime($f, $now)
+              $touched++
+            }
+            Write-Host "已恢复缓存并刷新时间戳：$touched 个文件"
+            Write-Host ("build.ninja 存在: " + (Test-Path (Join-Path $outDir 'build.ninja')))
             Remove-Item -Recurse -Force 'cache-restore' -ErrorAction SilentlyContinue
-            Write-Host '已恢复缓存并刷新时间戳'
           } else {
             Write-Host '没有可用缓存，从零编译'
           }
