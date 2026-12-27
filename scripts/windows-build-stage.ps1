@@ -74,14 +74,23 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
-    # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度
-    # （ninja -n 逐行输出将要执行的命令，统计非空且非 ninja 提示的行数）
-    try {
-        $dry = & cmd.exe /c 'ninja -C out/Release -n chrome 2>&1'
-        $remaining = ($dry | Where-Object { $_ -and ($_.Trim() -ne '') -and ($_ -notmatch '^ninja:') }).Count
-        Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
-    } catch {
-        Write-Host "==> dry-run 统计失败（忽略）"
+    # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
+    # 与真实编译用同一个入口（autoninja），并保留原始输出供排查。
+    $dryLog = Join-Path $repoRoot 'ninja-dry.log'
+    $dry = & cmd.exe /c "autoninja -C out/Release -n chrome 2>&1"
+    $dry | Set-Content -Path $dryLog -Encoding utf8
+    $dryCode = $LASTEXITCODE
+    $raw = @($dry | Where-Object { $_ -and ($_.Trim() -ne '') })
+    Write-Host "==> dry-run 退出码：$dryCode，原始行数：$($raw.Count)"
+    Write-Host '==> dry-run 原始输出（前 5 行）：'
+    $raw | Select-Object -First 5 | ForEach-Object { Write-Host "    $_" }
+    $remaining = @($raw | Where-Object { $_ -notmatch '(?i)^ninja[.: ]' }).Count
+    Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
+    if ($remaining -gt 1000) {
+        # 全量过期的场景：让 ninja 自己说出前 40 条「为什么脏」
+        Write-Host '==> ninja -d explain 前 40 行（脏原因）：'
+        & cmd.exe /c 'autoninja -C out/Release -n -d explain chrome 2>&1' |
+            Select-Object -First 40 | ForEach-Object { Write-Host "    $_" }
     }
 
     $log = Join-Path $repoRoot 'ninja-stage.log'
@@ -100,6 +109,10 @@ try {
         Write-Host "编译进程退出码：$($proc.ExitCode)"
     }
 
+    # 起始边能说明 ninja 从图的哪里开始重建（判断缓存是否真正被采纳）
+    Write-Host '==> ninja 本段日志（前 20 行）：'
+    Get-Content $log -TotalCount 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+    Write-Host '==> ninja 本段日志（后 40 行）：'
     Get-Content $log -Tail 40 -ErrorAction SilentlyContinue
 
     if (Test-Path $chromeExe) {
