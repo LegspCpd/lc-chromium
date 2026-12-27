@@ -87,10 +87,22 @@ try {
     $remaining = @($raw | Where-Object { $_ -notmatch '(?i)^ninja[.: ]' }).Count
     Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
     if ($remaining -gt 1000) {
-        # 全量过期的场景：让 ninja 自己说出前 40 条「为什么脏」
-        Write-Host '==> ninja -d explain 前 40 行（脏原因）：'
-        & cmd.exe /c 'autoninja -C out/Release -n -d explain chrome 2>&1' |
-            Select-Object -First 40 | ForEach-Object { Write-Host "    $_" }
+        # 全量过期的场景：让构建后端自己说出「为什么脏」，并按原因归类统计
+        Write-Host '==> ninja -d explain（脏原因）：'
+        $exp = & cmd.exe /c 'autoninja -C out/Release -n -d explain chrome 2>&1'
+        $exp | Select-Object -First 30 | ForEach-Object { Write-Host "    $_" }
+        $hist = @{}
+        foreach ($line in ($exp | Where-Object { $_ -match 'explain:' } | Select-Object -First 8000)) {
+            $r = ($line -replace '^.*explain:\s*', '') `
+                -replace '[^\s"]*[\\/][^\s"]*', '<path>' `
+                -replace '"[^"]*"', '"..."' `
+                -replace '\b[\w.\-]+\.(obj|dll|exe|lib|stamp|pak|h|js|json|dat|py|mojo)\b', '<file>'
+            if (-not $hist.ContainsKey($r)) { $hist[$r] = 0 }
+            $hist[$r]++
+        }
+        Write-Host '==> 脏原因分布（前 12 类）：'
+        $hist.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 12 |
+            ForEach-Object { Write-Host ("{0,8}  {1}" -f $_.Value, $_.Key) }
     }
 
     $log = Join-Path $repoRoot 'ninja-stage.log'
