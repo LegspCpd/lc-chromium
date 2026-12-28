@@ -150,6 +150,28 @@ jobs:
           } else {
             Write-Host '没有可用缓存，从零编译'
           }
+
+          # 源码树时间戳归一化到固定旧时刻：
+          # - 每段重新 checkout 会让全部源文件 mtime 变成「现在」，比缓存恢复出的
+          #   build.ninja 新，构建后端于是每段都触发 "Regenerating ninja files"，
+          #   重生成清单后整个构建计划从 ~17 步膨胀到 ~76000 步（全量重编）。
+          # - 归一化后输入 mtime 恒旧于清单且与 Siso 记录的内容一致，regen 边稳定判净。
+          $srcRoot = (Resolve-Path '.cache\chromium\src').ProviderPath
+          $skipOut = $srcRoot + '\out\'
+          $skipGit = $srcRoot + '\.git\'
+          $fixed = [datetime]'2020-01-01 00:00:00'
+          $opts2 = [System.IO.EnumerationOptions]::new()
+          $opts2.RecurseSubdirectories = $true
+          $opts2.IgnoreInaccessible = $true
+          $opts2.AttributesToSkip = [System.IO.FileAttributes]::ReparsePoint
+          $normalized = 0
+          foreach ($f in [System.IO.Directory]::EnumerateFiles('\\?\' + $srcRoot, '*', $opts2)) {
+            if ($f.StartsWith($skipOut, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($f.StartsWith($skipGit, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            [System.IO.File]::SetLastWriteTime($f, $fixed)
+            $normalized++
+          }
+          Write-Host "源码树时间戳已归一化：$normalized 个文件"
           Get-PSDrive C | Select-Object Used,Free
 
       - name: 编译（限时）

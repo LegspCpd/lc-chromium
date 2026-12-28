@@ -74,24 +74,9 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
-    # 关键修复：抑制每个阶段都触发的 "Regenerating ninja files"。
-    # 源码每段重新 checkout 后 mtime 比缓存恢复出的 build.ninja 新，构建后端
-    # 会重跑 gn gen；重生成清单后整个构建计划会从 ~17 步膨胀到 ~76000 步
-    # （后端按新清单重新校验，全部产物被判过期），导致每段全量重编。
-    # 把清单文件 mtime 刷到最新即可让 regen 边被判为干净；万一这反而引发
-    # 全量过期（dry-run 变大），就回滚时间戳按原状继续。
-    $now = Get-Date
-    $savedMtime = @{}
-    foreach ($m in @('out/Release/build.ninja', 'out/Release/toolchain.ninja')) {
-        if (Test-Path $m) {
-            $full = (Resolve-Path $m).ProviderPath
-            $savedMtime[$full] = (Get-Item $full -Force).LastWriteTime
-            [System.IO.File]::SetLastWriteTime('\\?\' + $full, $now)
-        }
-    }
-
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
     # 与真实编译用同一个入口（autoninja），并保留原始输出供排查。
+    # （清单时间戳的稳定性由工作流的「源码树时间戳归一化」步骤保证。）
     $dryLog = Join-Path $repoRoot 'ninja-dry.log'
     $dry = & cmd.exe /c "autoninja -C out/Release -n chrome 2>&1"
     $dry | Set-Content -Path $dryLog -Encoding utf8
@@ -102,15 +87,6 @@ try {
     $raw | Select-Object -First 5 | ForEach-Object { Write-Host "    $_" }
     $remaining = @($raw | Where-Object { $_ -notmatch '(?i)^ninja[.: ]' }).Count
     Write-Host "==> 剩余构建步骤（dry-run）：$remaining"
-    if ($remaining -gt 1000 -and $savedMtime.Count -gt 0) {
-        Write-Host '==> 清单时间戳刷新反而引发全量过期，回滚清单 mtime'
-        foreach ($p in $savedMtime.Keys) {
-            [System.IO.File]::SetLastWriteTime('\\?\' + $p, $savedMtime[$p])
-        }
-        $dry2 = & cmd.exe /c 'autoninja -C out/Release -n chrome 2>&1'
-        $remaining = @($dry2 | Where-Object { $_ -and ($_.Trim() -ne '') -and ($_ -notmatch '(?i)^ninja[.: ]') }).Count
-        Write-Host "==> 回滚后剩余构建步骤（dry-run）：$remaining"
-    }
     if ($remaining -gt 1000) {
         # 全量过期的场景：让构建后端自己说出「为什么脏」，并按原因归类统计
         Write-Host '==> ninja -d explain（脏原因）：'
