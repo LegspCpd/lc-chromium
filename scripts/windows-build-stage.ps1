@@ -74,9 +74,40 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
 
+    # 中和 manifest regen：autoninja(siso) 在真实编译启动时总会重跑
+    # "Regenerating ninja files"，重生成清单后它把整棵树判为过期，
+    # 导致每段全量重编。把 regenerate 规则的命令替换成空操作后，
+    # 无论它何时触发重生成，实际都不会改动清单，恢复出的增量进度得以保留。
+    if (Test-Path 'out/Release/build.ninja') {
+        $manifestPath = (Resolve-Path 'out/Release/build.ninja').ProviderPath
+        $lines = [System.IO.File]::ReadAllLines($manifestPath)
+        $out = New-Object System.Collections.Generic.List[string]
+        $inRegen = $false; $patched = $false
+        foreach ($ln in $lines) {
+            if ($ln -match '^rule\s+regen') { $inRegen = $true; $out.Add($ln); continue }
+            if ($ln -match '^\S') { $inRegen = $false }
+            if ($inRegen -and $ln -match '^\s+command\s*=') {
+                if (-not $patched) {
+                    Write-Host '==> regenerate 原命令：'
+                    Write-Host ("    " + $ln.Substring(0, [Math]::Min(220, $ln.Length)))
+                }
+                $out.Add('  command = cmd.exe /c exit 0')
+                $patched = $true
+            } else {
+                $out.Add($ln)
+            }
+        }
+        if ($patched) {
+            [System.IO.File]::WriteAllLines($manifestPath, $out)
+            Write-Host '==> 已把 regenerate 命令替换为空操作（防止清单重生成引爆全量重编）'
+        } else {
+            Write-Host '==> 未找到 regenerate 规则，跳过中和'
+        }
+    }
+
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
     # 与真实编译用同一个入口（autoninja），并保留原始输出供排查。
-    # （清单时间戳的稳定性由工作流的「源码树时间戳归一化」步骤保证。）
+    # （源码树时间戳已由工作流归一化到固定旧时刻。）
     $dryLog = Join-Path $repoRoot 'ninja-dry.log'
     $dry = & cmd.exe /c "autoninja -C out/Release -n chrome 2>&1"
     $dry | Set-Content -Path $dryLog -Encoding utf8
