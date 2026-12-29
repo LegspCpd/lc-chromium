@@ -62,52 +62,25 @@ if (-not $env:GYP_MSVS_OVERRIDE_PATH) {
 
 Push-Location $src
 try {
+    # gn 参数变更时（如切换 ninja/siso 后端）需要重新生成清单。
+    # 用参数哈希做标记：仅在有变化时 gn gen，避免每段重生成清单。
     $gnArgsFile = Join-Path $repoRoot ($(if ($env:GN_ARGS_FILE) { $env:GN_ARGS_FILE } else { 'args\windows.gn' }))
     $gnArgs = Get-Content $gnArgsFile -Raw
-    # 已存在构建文件时不要再 gn gen：重新生成 build.ninja 会让 ninja 认为
-    # 依赖图变化，从而丢弃上一段的增量进度（接力时尤其致命）。
-    if (Test-Path 'out/Release/build.ninja') {
-        Write-Host '==> 复用已有 build.ninja，跳过 gn gen'
+    $argsHash = (Get-FileHash (Resolve-Path $gnArgsFile).ProviderPath).Hash
+    $hashFile = 'out/Release/.lc-args-hash'
+    if ((Test-Path 'out/Release/build.ninja') -and (Test-Path $hashFile) -and
+        ((Get-Content $hashFile -Raw).Trim() -eq $argsHash)) {
+        Write-Host '==> gn 参数未变化，复用已有 build.ninja'
     } else {
         Write-Host "==> gn gen（参数来自 $gnArgsFile）"
-        & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`""
-    }
-    if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
-
-    # 中和 manifest regen：autoninja(siso) 在真实编译启动时总会重跑
-    # "Regenerating ninja files"，重生成清单后它把整棵树判为过期，
-    # 导致每段全量重编。把 regenerate 规则的命令替换成空操作后，
-    # 无论它何时触发重生成，实际都不会改动清单，恢复出的增量进度得以保留。
-    if (Test-Path 'out/Release/build.ninja') {
-        $manifestPath = (Resolve-Path 'out/Release/build.ninja').ProviderPath
-        $lines = [System.IO.File]::ReadAllLines($manifestPath)
-        $out = New-Object System.Collections.Generic.List[string]
-        $inRegen = $false; $patched = $false
-        foreach ($ln in $lines) {
-            if ($ln -match '^rule\s+regen') { $inRegen = $true; $out.Add($ln); continue }
-            if ($ln -match '^\S') { $inRegen = $false }
-            if ($inRegen -and $ln -match '^\s+command\s*=') {
-                if (-not $patched) {
-                    Write-Host '==> regenerate 原命令：'
-                    Write-Host ("    " + $ln.Substring(0, [Math]::Min(220, $ln.Length)))
-                }
-                $out.Add('  command = cmd.exe /c exit 0')
-                $patched = $true
-            } else {
-                $out.Add($ln)
-            }
-        }
-        if ($patched) {
-            [System.IO.File]::WriteAllLines($manifestPath, $out)
-            Write-Host '==> 已把 regenerate 命令替换为空操作（防止清单重生成引爆全量重编）'
-        } else {
-            Write-Host '==> 未找到 regenerate 规则，跳过中和'
-        }
+        & cmd.exe /c "gn gen out/Release --args=`"$gnArgs`"" 2>&1 | Select-Object -Last 5 | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "gn gen 失败：$LASTEXITCODE" }
+        Set-Content -Path $hashFile -Value $argsHash -NoNewline -Encoding ascii
     }
 
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
     # 与真实编译用同一个入口（autoninja），并保留原始输出供排查。
-    # （源码树时间戳已由工作流归一化到固定旧时刻。）
+    # （ninja 后端的清单稳定性由「源码树时间戳归一化 + 参数哈希复用 gn gen」保证。）
     $dryLog = Join-Path $repoRoot 'ninja-dry.log'
     $dry = & cmd.exe /c "autoninja -C out/Release -n chrome 2>&1"
     $dry | Set-Content -Path $dryLog -Encoding utf8

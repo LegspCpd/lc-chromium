@@ -123,28 +123,22 @@ jobs:
             & 7z.exe x 'cache-restore\build-cache.zip' -o'.cache\chromium\src' -y | Out-Null
             if ($LASTEXITCODE -ge 2) { throw "解压构建缓存失败：$LASTEXITCODE" }
             $outDir = '.cache\chromium\src\out\Release'
-            # Siso（autoninja 在 159 上默认启用）按自身状态文件校验产物；
-            # 批量改 mtime 会让它把整棵树判为「被篡改」从而每段全量重编。
-            # 只有 ninja 后端才需要时间戳刷新技巧。
-            $sisoState = @(Get-ChildItem $outDir -Filter '.siso_*' -Force -ErrorAction SilentlyContinue)
-            if ($sisoState.Count -gt 0) {
-              Write-Host "检测到 Siso 状态文件（$($sisoState.Name -join ', ')），跳过时间戳刷新"
-            } else {
-              $now = Get-Date
-              # 长路径安全刷新：.NET 枚举加 \\?\ 前缀（Chromium 目录大量超过 260 字符，
-              # Get-ChildItem -Recurse 遇到会静默跳过，导致 ninja 把缓存产物判为过期而整段重编）
-              $root = '\\?\' + (Resolve-Path $outDir).ProviderPath
-              $opts = [System.IO.EnumerationOptions]::new()
-              $opts.RecurseSubdirectories = $true
-              $opts.IgnoreInaccessible = $true
-              $opts.AttributesToSkip = [System.IO.FileAttributes]::ReparsePoint
-              $touched = 0
-              foreach ($f in [System.IO.Directory]::EnumerateFiles($root, '*', $opts)) {
-                [System.IO.File]::SetLastWriteTime($f, $now)
-                $touched++
-              }
-              Write-Host "已恢复缓存并刷新时间戳：$touched 个文件"
+            # ninja 后端的增量判定基于 mtime：把恢复出的产物时间戳刷到「现在」，
+            # 使它们比（已归一化到固定旧时刻的）源文件新，从而保持增量进度。
+            $now = Get-Date
+            # 长路径安全刷新：.NET 枚举加 \\?\ 前缀（Chromium 目录大量超过 260 字符，
+            # Get-ChildItem -Recurse 遇到会静默跳过，导致 ninja 把缓存产物判为过期而整段重编）
+            $root = '\\?\' + (Resolve-Path $outDir).ProviderPath
+            $opts = [System.IO.EnumerationOptions]::new()
+            $opts.RecurseSubdirectories = $true
+            $opts.IgnoreInaccessible = $true
+            $opts.AttributesToSkip = [System.IO.FileAttributes]::ReparsePoint
+            $touched = 0
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($root, '*', $opts)) {
+              [System.IO.File]::SetLastWriteTime($f, $now)
+              $touched++
             }
+            Write-Host "已恢复缓存并刷新时间戳：$touched 个文件"
             Write-Host ("build.ninja 存在: " + (Test-Path (Join-Path $outDir 'build.ninja')))
             Remove-Item -Recurse -Force 'cache-restore' -ErrorAction SilentlyContinue
           } else {
