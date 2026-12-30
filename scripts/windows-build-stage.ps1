@@ -83,11 +83,11 @@ try {
     # （缓存恢复 + 时间戳归一化/刷新）下每段全量过期；ninja 的判定与之完全
     # 兼容。dry-run 与真实编译用同一个二进制，保证计数一致。
     $ninjaExe = $null
-    $cmdNinja = (Get-Command 'ninja.exe' -ErrorAction SilentlyContinue)
-    if ($cmdNinja -and (Test-Path $cmdNinja.Source)) { $ninjaExe = $cmdNinja.Source }
+    $local = Join-Path $src 'third_party\ninja\ninja.exe'
+    if (Test-Path $local) { $ninjaExe = $local }
     if (-not $ninjaExe) {
-        $local = Join-Path $src 'third_party\ninja\ninja.exe'
-        if (Test-Path $local) { $ninjaExe = $local }
+        $cmdNinja = (Get-Command 'ninja.exe' -ErrorAction SilentlyContinue)
+        if ($cmdNinja -and (Test-Path $cmdNinja.Source)) { $ninjaExe = $cmdNinja.Source }
     }
     if (-not $ninjaExe) {
         Write-Error '找不到 ninja.exe（PATH 与 third_party\ninja 均未命中）'
@@ -99,7 +99,10 @@ try {
     # 与真实编译用同一个二进制，并保留原始输出供排查。
     # （清单稳定性由「源码树时间戳归一化 + 参数哈希复用 gn gen」保证。）
     $dryLog = Join-Path $repoRoot 'ninja-dry.log'
-    $dry = & $ninjaExe -C out/Release -n chrome 2>&1
+    # 用 cmd 包一层：ninja 的 stderr 由 cmd 内部合并，避免 PowerShell 把
+    # stderr 行变成 ErrorRecord（.Trim() 直接崩掉整段脚本）
+    $dry = & cmd.exe /c "$ninjaExe -C out/Release -n chrome 2>&1"
+    $dry = @($dry | ForEach-Object { "$_" })
     $dry | Set-Content -Path $dryLog -Encoding utf8
     $dryCode = $LASTEXITCODE
     $raw = @($dry | Where-Object { $_ -and ($_.Trim() -ne '') })
@@ -111,7 +114,8 @@ try {
     if ($remaining -gt 1000) {
         # 全量过期的场景：让构建后端自己说出「为什么脏」，并按原因归类统计
         Write-Host '==> ninja -d explain（脏原因）：'
-        $exp = & $ninjaExe -C out/Release -n -d explain chrome 2>&1
+        $exp = & cmd.exe /c "$ninjaExe -C out/Release -n -d explain chrome 2>&1"
+        $exp = @($exp | ForEach-Object { "$_" })
         $exp | Select-Object -First 30 | ForEach-Object { Write-Host "    $_" }
         $hist = @{}
         foreach ($line in ($exp | Where-Object { $_ -match 'explain:' } | Select-Object -First 8000)) {
