@@ -78,11 +78,28 @@ try {
         Set-Content -Path $hashFile -Value $argsHash -NoNewline -Encoding ascii
     }
 
+    # 直接用 ninja（不再经过 autoninja）：新版 depot_tools 的 autoninja 在真实
+    # 编译启动时会把 out 目录交给 siso，而 siso 的增量判定在本仓库的接力场景
+    # （缓存恢复 + 时间戳归一化/刷新）下每段全量过期；ninja 的判定与之完全
+    # 兼容。dry-run 与真实编译用同一个二进制，保证计数一致。
+    $ninjaExe = $null
+    $cmdNinja = (Get-Command 'ninja.exe' -ErrorAction SilentlyContinue)
+    if ($cmdNinja -and (Test-Path $cmdNinja.Source)) { $ninjaExe = $cmdNinja.Source }
+    if (-not $ninjaExe) {
+        $local = Join-Path $src 'third_party\ninja\ninja.exe'
+        if (Test-Path $local) { $ninjaExe = $local }
+    }
+    if (-not $ninjaExe) {
+        Write-Error '找不到 ninja.exe（PATH 与 third_party\ninja 均未命中）'
+        exit 1
+    }
+    Write-Host "==> ninja 后端：$ninjaExe"
+
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
-    # 与真实编译用同一个入口（autoninja），并保留原始输出供排查。
-    # （ninja 后端的清单稳定性由「源码树时间戳归一化 + 参数哈希复用 gn gen」保证。）
+    # 与真实编译用同一个二进制，并保留原始输出供排查。
+    # （清单稳定性由「源码树时间戳归一化 + 参数哈希复用 gn gen」保证。）
     $dryLog = Join-Path $repoRoot 'ninja-dry.log'
-    $dry = & cmd.exe /c "autoninja -C out/Release -n chrome 2>&1"
+    $dry = & $ninjaExe -C out/Release -n chrome 2>&1
     $dry | Set-Content -Path $dryLog -Encoding utf8
     $dryCode = $LASTEXITCODE
     $raw = @($dry | Where-Object { $_ -and ($_.Trim() -ne '') })
@@ -94,7 +111,7 @@ try {
     if ($remaining -gt 1000) {
         # 全量过期的场景：让构建后端自己说出「为什么脏」，并按原因归类统计
         Write-Host '==> ninja -d explain（脏原因）：'
-        $exp = & cmd.exe /c 'autoninja -C out/Release -n -d explain chrome 2>&1'
+        $exp = & $ninjaExe -C out/Release -n -d explain chrome 2>&1
         $exp | Select-Object -First 30 | ForEach-Object { Write-Host "    $_" }
         $hist = @{}
         foreach ($line in ($exp | Where-Object { $_ -match 'explain:' } | Select-Object -First 8000)) {
@@ -115,7 +132,7 @@ try {
     # 限制并行度：16GB 内存的 runner 上 -j4 容易在链接阶段把 agent 挤爆（runner 失联）
     $jobs = if ($env:LC_NINJA_JOBS) { $env:LC_NINJA_JOBS } else { '3' }
     Write-Host "==> ninja 并行度：$jobs"
-    $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "autoninja -j $jobs -C out/Release chrome" `
+    $proc = Start-Process -FilePath $ninjaExe -ArgumentList "-j $jobs -C out/Release chrome" `
         -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $timeoutMs = $BudgetMinutes * 60 * 1000
     if (-not $proc.WaitForExit($timeoutMs)) {
