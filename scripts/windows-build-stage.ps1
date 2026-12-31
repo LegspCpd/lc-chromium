@@ -108,7 +108,7 @@ try {
     # dry-run 已经证明它只差最后一步，重生成反而是纯破坏。
     $manifestPath = 'out/Release/build.ninja'
     if (Test-Path $manifestPath) {
-        $mFull = (Resolve-Path $manifestPath).FullName
+        $mFull = Join-Path (Get-Location).ProviderPath 'out\Release\build.ninja'
         $lines = [System.IO.File]::ReadAllLines($mFull)
         $descIdx = -1
         for ($i = 0; $i -lt $lines.Count; $i++) {
