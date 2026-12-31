@@ -95,6 +95,50 @@ try {
     }
     Write-Host "==> ninja 后端：$ninjaExe"
 
+    # 中和 build.ninja 的 regenerate 规则：真实编译启动时 ninja 会先执行它，
+    # gn 重生成清单后命令哈希全变、整棵树被判过期（每段全量重编、永不收敛）。
+    # 把该规则命令替换为空操作后，恢复出的清单直接进入增量判定——
+    # dry-run 已经证明它只差最后一步，重生成反而是纯破坏。
+    $manifestPath = 'out/Release/build.ninja'
+    if (Test-Path $manifestPath) {
+        $mFull = (Resolve-Path $manifestPath).FullName
+        $lines = [System.IO.File]::ReadAllLines($mFull)
+        $descIdx = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^description\s*=\s*Regenerating ninja files') { $descIdx = $i; break }
+        }
+        if ($descIdx -ge 0) {
+            $ruleIdx = -1
+            for ($i = $descIdx; $i -ge 0; $i--) {
+                if ($lines[$i] -match '^rule\s+\S+') { $ruleIdx = $i; break }
+            }
+            if ($ruleIdx -ge 0) {
+                $patched = $false
+                for ($i = $ruleIdx + 1; $i -lt $lines.Count; $i++) {
+                    if ($lines[$i] -notmatch '^\s') { break }
+                    if ($lines[$i] -match '^(\s*)command\s*=') {
+                        if (-not $patched) {
+                            Write-Host '==> regenerate 原命令：'
+                            Write-Host ('    ' + $lines[$i].Substring(0, [Math]::Min(200, $lines[$i].Length)))
+                        }
+                        $lines[$i] = $Matches[1] + 'command = cmd.exe /c exit 0'
+                        $patched = $true
+                    }
+                }
+                if ($patched) {
+                    [System.IO.File]::WriteAllLines($mFull, $lines)
+                    Write-Host '==> 已把 regenerate 规则替换为空操作（防止清单重生成引爆全量重编）'
+                } else {
+                    Write-Host '==> 未在 regenerate 规则块中找到 command 行，跳过'
+                }
+            } else {
+                Write-Host '==> 未找到 regenerate 规则行，跳过'
+            }
+        } else {
+            Write-Host '==> 未找到 regenerate 描述行，跳过'
+        }
+    }
+
     # 诊断：查询剩余需要构建的步骤数，用于判断缓存是否真正保留了进度。
     # 与真实编译用同一个二进制，并保留原始输出供排查。
     # （清单稳定性由「源码树时间戳归一化 + 参数哈希复用 gn gen」保证。）
