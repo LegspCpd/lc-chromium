@@ -17,6 +17,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# pwsh 7.4+ 在 $ErrorActionPreference=Stop 下，任何原生命令写 stderr 都会直接
+# 终止脚本（ninja/gn 的 stderr 极常见）。这里显式关掉该行为，stderr 由各调用
+# 点自行用 cmd /c "... 2>&1" 合并进 stdout。
+$PSNativeCommandUseErrorActionPreference = $false
 
 if ($env:GITHUB_ACTIONS -ne 'true') {
     Write-Error 'scripts/windows-build-stage.ps1 只允许在 GitHub Actions 中运行。'
