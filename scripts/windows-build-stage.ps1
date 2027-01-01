@@ -229,6 +229,15 @@ try {
     if (Test-Path $cache) { Remove-Item -Force $cache }
     & 7z.exe a -tzip -mx=1 $cache 'out\Release' | Out-Null
     if ($LASTEXITCODE -ge 2) { throw "7z 打包失败：$LASTEXITCODE" }
+    # 把本段 ninja 的原始日志一并放进缓存，供离线排查真实输出
+    Push-Location $repoRoot
+    try {
+        foreach ($lf in @('ninja-stage.log', 'ninja-stage.log.err', 'ninja-dry.log', 'ninja-explain.log')) {
+            if (Test-Path $lf) { & 7z.exe a -tzip $cache $lf | Out-Null }
+        }
+    } finally {
+        Pop-Location
+    }
     $sizeGb = [math]::Round((Get-Item $cache).Length / 1GB, 2)
     Write-Host "构建缓存：$cache（$sizeGb GB）"
     exit 0
