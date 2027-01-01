@@ -104,45 +104,44 @@ try {
 
     # 中和 build.ninja 的 regenerate 规则：真实编译启动时 ninja 会先执行它，
     # gn 重生成清单后命令哈希全变、整棵树被判过期（每段全量重编、永不收敛）。
-    # 把该规则命令替换为空操作后，恢复出的清单直接进入增量判定——
-    # dry-run 已经证明它只差最后一步，重生成反而是纯破坏。
+    # 定位方式：先找 "build build.ninja ...: <rule>" 行，再回到 rule 块改 command。
     $manifestPath = 'out/Release/build.ninja'
     if (Test-Path $manifestPath) {
         $mFull = Join-Path (Get-Location).ProviderPath 'out\Release\build.ninja'
         $lines = [System.IO.File]::ReadAllLines($mFull)
-        $descIdx = -1
+        $buildIdx = -1
+        $regenRule = ''
         for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '^description\s*=\s*Regenerating ninja files') { $descIdx = $i; break }
-        }
-        if ($descIdx -ge 0) {
-            $ruleIdx = -1
-            for ($i = $descIdx; $i -ge 0; $i--) {
-                if ($lines[$i] -match '^rule\s+\S+') { $ruleIdx = $i; break }
+            if ($lines[$i] -match '^build\s+build\.ninja\b[^:]*:\s*([^\s|]+)') {
+                $buildIdx = $i; $regenRule = $Matches[1]; break
             }
-            if ($ruleIdx -ge 0) {
-                $patched = $false
-                for ($i = $ruleIdx + 1; $i -lt $lines.Count; $i++) {
-                    if ($lines[$i] -notmatch '^\s') { break }
-                    if ($lines[$i] -match '^(\s*)command\s*=') {
-                        if (-not $patched) {
-                            Write-Host '==> regenerate 原命令：'
-                            Write-Host ('    ' + $lines[$i].Substring(0, [Math]::Min(200, $lines[$i].Length)))
+        }
+        if ($buildIdx -ge 0) {
+            $patched = $false
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match ('^rule\s+' + [regex]::Escape($regenRule) + '\s*$')) {
+                    for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+                        if ($lines[$j] -notmatch '^\s') { break }
+                        if ($lines[$j] -match '^(\s*)command\s*=') {
+                            if (-not $patched) {
+                                Write-Host '==> regenerate 原命令：'
+                                Write-Host ('    ' + $lines[$j].Substring(0, [Math]::Min(200, $lines[$j].Length)))
+                            }
+                            $lines[$j] = $Matches[1] + 'command = cmd.exe /c exit 0'
+                            $patched = $true
                         }
-                        $lines[$i] = $Matches[1] + 'command = cmd.exe /c exit 0'
-                        $patched = $true
                     }
+                    break
                 }
-                if ($patched) {
-                    [System.IO.File]::WriteAllLines($mFull, $lines)
-                    Write-Host '==> 已把 regenerate 规则替换为空操作（防止清单重生成引爆全量重编）'
-                } else {
-                    Write-Host '==> 未在 regenerate 规则块中找到 command 行，跳过'
-                }
+            }
+            if ($patched) {
+                [System.IO.File]::WriteAllLines($mFull, $lines)
+                Write-Host '==> 已把 regenerate 规则替换为空操作（防止清单重生成引爆全量重编）'
             } else {
-                Write-Host '==> 未找到 regenerate 规则行，跳过'
+                Write-Host '==> 未找到 regenerate 规则块，跳过'
             }
         } else {
-            Write-Host '==> 未找到 regenerate 描述行，跳过'
+            Write-Host '==> 未找到 build build.ninja 规则行，跳过'
         }
     }
 

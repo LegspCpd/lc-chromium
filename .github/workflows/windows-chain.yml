@@ -137,7 +137,7 @@ jobs:
             foreach ($f in [System.IO.Directory]::EnumerateFiles($root, '*', $opts)) {
               # 构建清单/状态文件不刷新：保持与 gn/ninja 的记录一致，
               # 避免 regen 边（build.ninja vs gn 输入）因时间戳同秒竞争变脏
-              if ($f -match '(?i)(\.ninja(\.d)?$|\.ninja_deps$|\.ninja_log$|\\args\.gn$|\.lc-args-hash$|[/\\]\.siso_)') { continue }
+              if ($f -match '(?i)(\.ninja(\.d)?$|\.ninja_deps$|\.ninja_log$|\.gni?$|\.lc-args-hash$|[/\\]\.siso_)') { continue }
               [System.IO.File]::SetLastWriteTime($f, $now)
               $touched++
             }
