@@ -109,39 +109,40 @@ try {
     if (Test-Path $manifestPath) {
         $mFull = Join-Path (Get-Location).ProviderPath 'out\Release\build.ninja'
         $lines = [System.IO.File]::ReadAllLines($mFull)
-        $buildIdx = -1
-        $regenRule = ''
+        # 收集所有「产出 .ninja 清单」的规则名（每个工具链一条 regen 边）
+        $regenRules = @{}
         for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '^build\s+build\.ninja\b[^:]*:\s*([^\s|]+)') {
-                $buildIdx = $i; $regenRule = $Matches[1]; break
+            if ($lines[$i] -match '^build\s+([^:]+):\s*(\S+)') {
+                if ($Matches[1] -match '\.ninja\b') { $regenRules[$Matches[2]] = $true }
             }
         }
-        if ($buildIdx -ge 0) {
-            $patched = $false
+        Write-Host ("==> 发现清单生成规则：{0} 个（{1}）" -f $regenRules.Count, (($regenRules.Keys | Select-Object -First 5) -join ', '))
+        $patchedCount = 0
+        foreach ($r in @($regenRules.Keys)) {
+            $esc = [regex]::Escape($r)
             for ($i = 0; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match ('^rule\s+' + [regex]::Escape($regenRule) + '\s*$')) {
+                if ($lines[$i] -match ('^rule\s+' + $esc + '\s*$')) {
+                    $patched = $false
                     for ($j = $i + 1; $j -lt $lines.Count; $j++) {
                         if ($lines[$j] -notmatch '^\s') { break }
                         if ($lines[$j] -match '^(\s*)command\s*=') {
-                            if (-not $patched) {
+                            if (-not $patched -and $patchedCount -eq 0) {
                                 Write-Host '==> regenerate 原命令：'
                                 Write-Host ('    ' + $lines[$j].Substring(0, [Math]::Min(200, $lines[$j].Length)))
                             }
                             $lines[$j] = $Matches[1] + 'command = cmd.exe /c exit 0'
-                            $patched = $true
+                            $patched = $true; $patchedCount++
                         }
                     }
                     break
                 }
             }
-            if ($patched) {
-                [System.IO.File]::WriteAllLines($mFull, $lines)
-                Write-Host '==> 已把 regenerate 规则替换为空操作（防止清单重生成引爆全量重编）'
-            } else {
-                Write-Host '==> 未找到 regenerate 规则块，跳过'
-            }
+        }
+        if ($patchedCount -gt 0) {
+            [System.IO.File]::WriteAllLines($mFull, $lines)
+            Write-Host "==> 已把 $patchedCount 个 regenerate 规则替换为空操作（防止清单重生成引爆全量重编）"
         } else {
-            Write-Host '==> 未找到 build build.ninja 规则行，跳过'
+            Write-Host '==> 未找到 regenerate 规则块，跳过'
         }
     }
 
