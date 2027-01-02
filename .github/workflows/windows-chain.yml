@@ -144,6 +144,15 @@ jobs:
             Write-Host "已恢复缓存并刷新时间戳：$touched 个文件"
             Write-Host ("build.ninja 存在: " + (Test-Path (Join-Path $outDir 'build.ninja')))
             Remove-Item -Recurse -Force 'cache-restore' -ErrorAction SilentlyContinue
+            # 上一段的 ninja 原始日志已随缓存回传，完整打印以便诊断
+            $prevLog = '.cache\chromium\src\ninja-stage.log'
+            if (Test-Path $prevLog) {
+                $prevLines = @(Get-Content $prevLog)
+                Write-Host "==> 上一段 ninja 日志：共 $($prevLines.Count) 行"
+                $prevLines | Select-Object -First 400 | ForEach-Object { Write-Host $_ }
+            } else {
+                Write-Host '==> 缓存中没有上一段 ninja 日志'
+            }
           } else {
             Write-Host '没有可用缓存，从零编译'
           }
