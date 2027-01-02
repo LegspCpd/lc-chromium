@@ -75,10 +75,17 @@ jobs:
       - name: 释放磁盘空间
         shell: pwsh
         run: |
-          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome')) {
+          foreach ($p in @('C:\Program Files\dotnet','C:\Program Files (x86)\Android','C:\Android','C:\hostedtoolcache\windows\CodeQL','C:\Program Files\Google\Chrome','C:\ProgramData\Ubuntu','C:\hostedtoolcache\windows\Ruby','C:\hostedtoolcache\windows\Java_*','C:\hostedtoolcache\windows\PyPy','C:\hostedtoolcache\windows\node','C:\hostedtoolcache\windows\go','C:\mysql','C:\Program Files\MySQL','C:\Program Files\PostgreSQL','C:\Rust','C:\hostedtoolcache\windows\stack','C:\msys64')) {
             if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
           }
-          Get-PSDrive C | Select-Object Used,Free
+          # Windows 镜像自带的多套 VS/SDK 中，保留 VS2022 与已安装 SDK 即可；
+          # 删除未被使用的老版本安装目录能显著释放 C: 与 D:。
+          foreach ($p in @('C:\Program Files\Microsoft Visual Studio\2022\Preview','C:\Program Files (x86)\Windows Kits\10\Source')) {
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+          }
+          Remove-Item -Path $env:TEMP\* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host '== 磁盘余量 =='
+          Get-PSDrive C,D | Select-Object Name,Used,Free | Format-Table | Out-String | Write-Host
 
       - name: 关闭 Defender 实时扫描（显著提速编译）
         shell: pwsh
@@ -178,7 +185,8 @@ jobs:
             $normalized++
           }
           Write-Host "源码树时间戳已归一化：$normalized 个文件"
-          Get-PSDrive C | Select-Object Used,Free
+            Write-Host '== 解压后磁盘余量 =='
+            Get-PSDrive C,D | Select-Object Name,Used,Free | Format-Table | Out-String | Write-Host
 
       - name: 编译（限时）
         shell: pwsh
